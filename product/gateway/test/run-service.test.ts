@@ -91,6 +91,47 @@ test("projects streaming events and resolves an approval without leaking app-ser
   );
 });
 
+test("starts an allowlisted Skill with a fixed path and explicit invocation inputs", async () => {
+  const transport = new FakeTransport();
+  const service = new RunService(transport, {
+    createRunId: () => "run_01J0SKILL",
+    now: () => "2026-08-06T04:12:00.000Z",
+    skillCatalog: {
+      list: async () => [],
+      resolve: async (name) => {
+        assert.equal(name, "research-demo");
+        return {
+          name: "research-demo",
+          description: "Fixture research Skill.",
+          enabled: true,
+          path: "/workspace/product/skills/research-demo/SKILL.md",
+        };
+      },
+    },
+  });
+
+  await service.createRun({
+    request: "Compare the public evidence.",
+    skillName: "research-demo",
+  });
+
+  const turnStart = transport.messages.find(
+    ({ method }) => method === "turn/start",
+  );
+  assert.deepEqual(turnStart?.params, {
+    threadId: "thread_private",
+    input: [
+      { type: "text", text: "$research-demo" },
+      {
+        type: "skill",
+        name: "research-demo",
+        path: "/workspace/product/skills/research-demo/SKILL.md",
+      },
+      { type: "text", text: "Compare the public evidence." },
+    ],
+  });
+});
+
 class FakeTransport implements CodexTransport {
   readonly messages: Array<{ method: string; params: unknown }> = [];
   readonly responses: Array<{ id: string | number; result: unknown }> = [];

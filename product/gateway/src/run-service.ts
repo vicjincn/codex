@@ -5,6 +5,7 @@ import {
   type BrowserVisibleRunEvent,
   type RunCompletionStatus,
 } from "@ews/contracts";
+import type { BrowserSkill, ResolvedSkill } from "./skill-catalog.js";
 
 export type CodexTransport = {
   request(method: string, params: unknown): Promise<unknown>;
@@ -20,10 +21,17 @@ type RunServiceOptions = {
   createRunId?: () => string;
   createApprovalId?: () => string;
   now?: () => string;
+  skillCatalog?: SkillCatalog;
 };
 
 type StartRunInput = {
   request: string;
+  skillName?: string;
+};
+
+type SkillCatalog = {
+  list(): Promise<BrowserSkill[]>;
+  resolve(name: string): Promise<ResolvedSkill>;
 };
 
 type PublicRun = {
@@ -48,6 +56,7 @@ export class RunService {
   private readonly createRunId: () => string;
   private readonly createApprovalId: () => string;
   private readonly now: () => string;
+  private readonly skillCatalog: SkillCatalog | undefined;
   private readonly runs = new Map<string, ManagedRun>();
   private initialization: Promise<void> | undefined;
 
@@ -59,6 +68,7 @@ export class RunService {
     this.createApprovalId =
       options.createApprovalId ?? (() => `approval_${randomUUID()}`);
     this.now = options.now ?? (() => new Date().toISOString());
+    this.skillCatalog = options.skillCatalog;
 
     this.transport.onNotification((method, params) => {
       this.handleNotification(method, params);
@@ -74,6 +84,9 @@ export class RunService {
     }
 
     await this.ensureInitialized();
+    const selectedSkill = input.skillName
+      ? await this.requireSkillCatalog().resolve(input.skillName)
+      : undefined;
     const threadStart = await this.transport.request("thread/start", {
       ephemeral: true,
       approvalPolicy: "on-request",
@@ -100,7 +113,7 @@ export class RunService {
     try {
       await this.transport.request("turn/start", {
         threadId: codexThreadId,
-        input: [{ type: "text", text: input.request }],
+        input: turnInput(input.request, selectedSkill),
       });
     } catch {
       this.complete(runId, "failed");
@@ -111,6 +124,11 @@ export class RunService {
 
   eventsFor(runId: string): readonly BrowserVisibleRunEvent[] {
     return this.requireRun(runId).events;
+  }
+
+  async listSkills(): Promise<BrowserSkill[]> {
+    await this.ensureInitialized();
+    return this.requireSkillCatalog().list();
   }
 
   subscribe(
@@ -244,6 +262,13 @@ export class RunService {
     return run;
   }
 
+  private requireSkillCatalog(): SkillCatalog {
+    if (!this.skillCatalog) {
+      throw new Error("Skills are not configured for this Gateway");
+    }
+    return this.skillCatalog;
+  }
+
   private runForThread(threadId: unknown): ManagedRun | undefined {
     if (typeof threadId !== "string") {
       return undefined;
@@ -278,6 +303,20 @@ function completionStatus(value: unknown): RunCompletionStatus {
     return "cancelled";
   }
   return "failed";
+}
+
+function turnInput(
+  request: string,
+  skill: ResolvedSkill | undefined,
+): unknown[] {
+  if (!skill) {
+    return [{ type: "text", text: request }];
+  }
+  return [
+    { type: "text", text: `$${skill.name}` },
+    { type: "skill", name: skill.name, path: skill.path },
+    { type: "text", text: request },
+  ];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

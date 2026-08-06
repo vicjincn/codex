@@ -32,6 +32,12 @@ async function handleRequest(
     /^\/api\/runs\/(run_[A-Za-z0-9_-]+)\/approve$/u,
   );
 
+  if (request.method === "GET" && url.pathname === "/api/skills") {
+    const skills = await service.listSkills();
+    sendJson(response, 200, { skills });
+    return;
+  }
+
   if (request.method === "POST" && url.pathname === "/api/runs") {
     const body = await readJson(request);
     const run = await service.createRun(parseCreateRunBody(body));
@@ -100,14 +106,29 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   return JSON.parse(body);
 }
 
-function parseCreateRunBody(value: unknown): { request: string } {
-  if (!isRecord(value) || Object.keys(value).some((key) => key !== "request")) {
+function parseCreateRunBody(value: unknown): {
+  request: string;
+  skillName?: string;
+} {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some((key) => key !== "request" && key !== "skillName")
+  ) {
     throw new Error("Invalid create-run body");
   }
   if (typeof value.request !== "string") {
     throw new Error("Invalid request text");
   }
-  return { request: value.request };
+  if (value.skillName === undefined) {
+    return { request: value.request };
+  }
+  if (
+    typeof value.skillName !== "string" ||
+    !/^[a-z0-9-]+$/u.test(value.skillName)
+  ) {
+    throw new Error("Invalid Skill name");
+  }
+  return { request: value.request, skillName: value.skillName };
 }
 
 function parseApprovalBody(value: unknown): string {

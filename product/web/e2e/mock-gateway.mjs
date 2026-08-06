@@ -8,6 +8,22 @@ const send = (event) =>
   stream?.write(`event: run-event\ndata: ${JSON.stringify(event)}\n\n`);
 
 createServer(async (request, response) => {
+  if (request.method === "GET" && request.url === "/api/skills") {
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(
+      JSON.stringify({
+        skills: [
+          {
+            name: "research-demo",
+            description: "A short, structured research brief.",
+            enabled: true,
+          },
+        ],
+      }),
+    );
+    return;
+  }
+
   if (request.method === "POST" && request.url === "/api/runs") {
     for await (const _chunk of request) {
       // Consume the browser request body; its contents are not inspected by this mock.

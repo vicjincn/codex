@@ -1,0 +1,3 @@
+display_name: Research demo
+short_description: A short, structured research brief.
+default_prompt: Structure this as a short research brief with question, evidence, uncertainty, and next action.

@@ -15,11 +15,13 @@ body {
 }
 
 button,
+select,
 textarea {
   font: inherit;
 }
 
 button:focus-visible,
+select:focus-visible,
 textarea:focus-visible {
   outline: 3px solid oklch(61% 0.12 63 / 70%);
   outline-offset: 3px;
@@ -109,6 +111,7 @@ label {
   margin-bottom: 0.55rem;
   text-transform: uppercase;
 }
+select,
 textarea {
   background: transparent;
   border: 1px solid oklch(36% 0.03 55 / 50%);
@@ -122,6 +125,12 @@ textarea {
 }
 textarea::placeholder {
   color: oklch(47% 0.025 55);
+}
+.skill-description {
+  color: oklch(43% 0.025 55);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  margin: 0.5rem 0 0;
 }
 .form-footer,
 .run-meta {

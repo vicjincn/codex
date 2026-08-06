@@ -2,7 +2,7 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import type { BrowserVisibleRunEvent } from "@ews/contracts";
 
-import { approveRun, startRun } from "./api.js";
+import { approveRun, listSkills, startRun, type BrowserSkill } from "./api.js";
 import { streamRunEvents } from "./run-stream.js";
 import "./styles.css";
 
@@ -10,6 +10,8 @@ type RunStatus = "idle" | "running" | "completed" | "failed" | "cancelled";
 
 export default function App() {
   const [request, setRequest] = useState("");
+  const [skills, setSkills] = useState<BrowserSkill[]>([]);
+  const [skillName, setSkillName] = useState("");
   const [runId, setRunId] = useState<string>();
   const [events, setEvents] = useState<BrowserVisibleRunEvent[]>([]);
   const [status, setStatus] = useState<RunStatus>("idle");
@@ -17,7 +19,12 @@ export default function App() {
   const [approving, setApproving] = useState<string>();
   const stopStream = useRef<(() => void) | undefined>(undefined);
 
-  useEffect(() => () => stopStream.current?.(), []);
+  useEffect(() => {
+    void listSkills()
+      .then(setSkills)
+      .catch(() => setSkills([]));
+    return () => stopStream.current?.();
+  }, []);
 
   const orderedEvents = useMemo(
     () =>
@@ -39,7 +46,10 @@ export default function App() {
     setStatus("running");
 
     try {
-      const run = await startRun({ request: request.trim() });
+      const run = await startRun({
+        request: request.trim(),
+        ...(skillName ? { skillName } : {}),
+      });
       setRunId(run.runId);
       stopStream.current = streamRunEvents(
         run.runId,
@@ -114,6 +124,28 @@ export default function App() {
             placeholder="What should this local expert run investigate or produce?"
             rows={5}
           />
+          <label htmlFor="skill">Skill</label>
+          <select
+            id="skill"
+            value={skillName}
+            onChange={(event) => setSkillName(event.target.value)}
+          >
+            <option value="">No fixture Skill</option>
+            {skills.map((skill) => (
+              <option
+                key={skill.name}
+                value={skill.name}
+                disabled={!skill.enabled}
+              >
+                {skill.name}
+              </option>
+            ))}
+          </select>
+          {skillName ? (
+            <p className="skill-description">
+              {skills.find((skill) => skill.name === skillName)?.description}
+            </p>
+          ) : null}
           <div className="form-footer">
             <p>Runs stay local. Approval is always explicit.</p>
             <button

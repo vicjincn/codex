@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 
 test("runs through the local Gateway approval flow", async ({ page }) => {
   await page.goto("/");
+  await page.getByLabel("Skill").selectOption("research-demo");
   await page
     .getByRole("textbox", { name: "Request" })
     .fill("Continue the research demo.");
