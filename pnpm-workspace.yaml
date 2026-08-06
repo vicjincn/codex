@@ -1,6 +1,7 @@
 packages:
   - codex-cli
   - codex-rs/responses-api-proxy/npm
+  - product/*
   - sdk/typescript
 
 ignoredBuiltDependencies:
