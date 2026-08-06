@@ -91,3 +91,28 @@ test("submits through the Gateway and renders a safe approval card", async () =>
     "approval_01J0WEB",
   );
 });
+
+test("coalesces consecutive assistant deltas into one readable ledger entry", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+
+  await user.type(screen.getByLabelText("Request"), "Stream a response.");
+  await user.click(screen.getByRole("button", { name: "Run request" }));
+
+  act(() => {
+    mocks.emit?.({
+      type: "assistant.delta",
+      runId: "run_01J0WEB",
+      occurredAt: "2026-08-06T04:20:01.000Z",
+      delta: "Question",
+    });
+    mocks.emit?.({
+      type: "assistant.delta",
+      runId: "run_01J0WEB",
+      occurredAt: "2026-08-06T04:20:02.000Z",
+      delta: " and evidence",
+    });
+  });
+
+  expect(screen.getByText("Question and evidence")).toBeTruthy();
+});

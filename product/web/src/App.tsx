@@ -33,6 +33,10 @@ export default function App() {
       ),
     [events],
   );
+  const ledgerEvents = useMemo(
+    () => coalesceAssistantDeltas(orderedEvents),
+    [orderedEvents],
+  );
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
@@ -178,12 +182,12 @@ export default function App() {
         ) : null}
 
         <ol className="event-ledger" aria-label="Run events">
-          {orderedEvents.length === 0 ? (
+          {ledgerEvents.length === 0 ? (
             <li className="empty-ledger">
               Your safely projected run events will appear here.
             </li>
           ) : (
-            orderedEvents.map((event, index) => (
+            ledgerEvents.map((event, index) => (
               <EventRow
                 key={`${event.type}-${event.occurredAt}-${index}`}
                 event={event}
@@ -196,6 +200,23 @@ export default function App() {
       </section>
     </main>
   );
+}
+
+function coalesceAssistantDeltas(
+  events: readonly BrowserVisibleRunEvent[],
+): BrowserVisibleRunEvent[] {
+  return events.reduce<BrowserVisibleRunEvent[]>((coalesced, event) => {
+    const previous = coalesced.at(-1);
+    if (
+      previous?.type === "assistant.delta" &&
+      event.type === "assistant.delta"
+    ) {
+      previous.delta += event.delta;
+      return coalesced;
+    }
+    coalesced.push({ ...event });
+    return coalesced;
+  }, []);
 }
 
 function EventRow({
