@@ -1,6 +1,6 @@
 ---
 name: research-demo
-description: Structure a short research brief when the user explicitly requests a research demo.
+description: 当用户明确请求研究演示时，生成简短、结构化的研究简报。
 ---
 
-Produce sections for question, evidence, uncertainty, and next action.
+请输出以下部分：问题、证据、不确定性和下一步行动。

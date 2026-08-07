@@ -23,12 +23,12 @@ export async function startRun(
   });
 
   if (!response.ok) {
-    throw new Error("The local Gateway could not start this run.");
+    throw new Error("本地 Gateway 无法启动此运行。");
   }
 
   const value: unknown = await response.json();
   if (!isRecord(value) || !isProductRunId(value.runId)) {
-    throw new Error("The local Gateway returned an invalid run.");
+    throw new Error("本地 Gateway 返回了无效的运行。");
   }
   return { runId: value.runId };
 }
@@ -47,19 +47,19 @@ export async function approveRun(
   );
 
   if (!response.ok) {
-    throw new Error("The local Gateway could not apply that approval.");
+    throw new Error("本地 Gateway 无法提交此批准。");
   }
 }
 
 export async function listSkills(): Promise<BrowserSkill[]> {
   const response = await fetch("/api/skills");
   if (!response.ok) {
-    throw new Error("The local Gateway could not load available Skills.");
+    throw new Error("本地 Gateway 无法加载可用技能。");
   }
 
   const value: unknown = await response.json();
   if (!isRecord(value) || !Array.isArray(value.skills)) {
-    throw new Error("The local Gateway returned invalid Skills.");
+    throw new Error("本地 Gateway 返回了无效的技能列表。");
   }
 
   return value.skills.map(parseBrowserSkill);
@@ -83,7 +83,7 @@ function parseBrowserSkill(value: unknown): BrowserSkill {
       (key) => key !== "name" && key !== "description" && key !== "enabled",
     )
   ) {
-    throw new Error("The local Gateway returned invalid Skills.");
+    throw new Error("本地 Gateway 返回了无效的技能列表。");
   }
   return {
     name: value.name,

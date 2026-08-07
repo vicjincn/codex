@@ -15,7 +15,7 @@ createServer(async (request, response) => {
         skills: [
           {
             name: "research-demo",
-            description: "A short, structured research brief.",
+            description: "一份简短、结构化的研究简报。",
             enabled: true,
           },
         ],
@@ -68,7 +68,7 @@ createServer(async (request, response) => {
       type: "assistant.delta",
       runId,
       occurredAt: "2026-08-06T04:30:02.000Z",
-      delta: "The approved action completed.",
+      delta: "已完成获批准的操作。",
     });
     send({
       type: "run.completed",

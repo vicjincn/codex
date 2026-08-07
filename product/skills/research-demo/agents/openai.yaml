@@ -1,3 +1,3 @@
-display_name: Research demo
-short_description: A short, structured research brief.
-default_prompt: Structure this as a short research brief with question, evidence, uncertainty, and next action.
+display_name: 研究演示
+short_description: 一份简短、结构化的研究简报。
+default_prompt: 将内容整理为简短的研究简报，包含问题、证据、不确定性和下一步行动。

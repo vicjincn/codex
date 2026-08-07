@@ -24,13 +24,13 @@ export function streamRunEvents(
       }
     } catch {
       source.close();
-      onError("The local Gateway sent an unsafe or invalid event.");
+      onError("本地 Gateway 返回了不安全或无效的事件。");
     }
   });
 
   source.addEventListener("error", () => {
     if (!terminal) {
-      onError("The run event stream closed before it reached a final state.");
+      onError("运行事件流在到达最终状态前已关闭。");
     }
   });
 

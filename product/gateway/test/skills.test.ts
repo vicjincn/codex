@@ -19,8 +19,7 @@ test("lists only allowlisted fixture Skill metadata from Codex", async () => {
   assert.deepEqual(skills, [
     {
       name: "research-demo",
-      description:
-        "Structure a short research brief when the user explicitly requests a research demo.",
+      description: "当用户明确请求研究演示时，生成简短、结构化的研究简报。",
       enabled: true,
     },
   ]);
@@ -57,7 +56,7 @@ class SkillsTransport implements CodexTransport {
               {
                 name: "research-demo",
                 description:
-                  "Structure a short research brief when the user explicitly requests a research demo.",
+                  "当用户明确请求研究演示时，生成简短、结构化的研究简报。",
                 enabled: true,
                 path: "/workspace/product/skills/research-demo/SKILL.md",
               },

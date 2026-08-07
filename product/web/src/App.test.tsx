@@ -42,16 +42,16 @@ test("selects a discovered fixture Skill by name without exposing its path", asy
   mocks.listSkills.mockResolvedValue([
     {
       name: "research-demo",
-      description: "Structure a short research brief.",
+      description: "一份简短、结构化的研究简报。",
       enabled: true,
     },
   ]);
   render(<App />);
 
   await screen.findByRole("option", { name: "research-demo" });
-  await user.selectOptions(screen.getByLabelText("Skill"), "research-demo");
-  await user.type(screen.getByLabelText("Request"), "Research this topic.");
-  await user.click(screen.getByRole("button", { name: "Run request" }));
+  await user.selectOptions(screen.getByLabelText("工作技能"), "research-demo");
+  await user.type(screen.getByLabelText("任务说明"), "Research this topic.");
+  await user.click(screen.getByRole("button", { name: "开始运行" }));
 
   expect(mocks.startRun).toHaveBeenCalledWith({
     request: "Research this topic.",
@@ -65,10 +65,10 @@ test("submits through the Gateway and renders a safe approval card", async () =>
   render(<App />);
 
   await user.type(
-    screen.getByLabelText("Request"),
+    screen.getByLabelText("任务说明"),
     "Produce a concise research brief.",
   );
-  await user.click(screen.getByRole("button", { name: "Run request" }));
+  await user.click(screen.getByRole("button", { name: "开始运行" }));
 
   expect(mocks.startRun).toHaveBeenCalledWith({
     request: "Produce a concise research brief.",
@@ -84,8 +84,8 @@ test("submits through the Gateway and renders a safe approval card", async () =>
     });
   });
 
-  expect(screen.getByText("Approval needed")).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Approve" }));
+  expect(screen.getByText("需要批准")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "批准" }));
   expect(mocks.approveRun).toHaveBeenCalledWith(
     "run_01J0WEB",
     "approval_01J0WEB",
@@ -96,8 +96,8 @@ test("coalesces consecutive assistant deltas into one readable ledger entry", as
   const user = userEvent.setup();
   render(<App />);
 
-  await user.type(screen.getByLabelText("Request"), "Stream a response.");
-  await user.click(screen.getByRole("button", { name: "Run request" }));
+  await user.type(screen.getByLabelText("任务说明"), "Stream a response.");
+  await user.click(screen.getByRole("button", { name: "开始运行" }));
 
   act(() => {
     mocks.emit?.({
@@ -115,4 +115,33 @@ test("coalesces consecutive assistant deltas into one readable ledger entry", as
   });
 
   expect(screen.getByText("Question and evidence")).toBeTruthy();
+});
+
+test("edits contextual material and previews its reference link", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+
+  await user.clear(screen.getByLabelText("文档标题"));
+  await user.type(screen.getByLabelText("文档标题"), "研究问题备忘");
+  await user.type(
+    screen.getByLabelText("参考链接"),
+    "https://example.com/research-brief",
+  );
+
+  expect(screen.getByRole("heading", { name: "研究问题备忘" })).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "预览链接" }).getAttribute("href"),
+  ).toBe("https://example.com/research-brief");
+});
+
+test("does not preview a non-http reference link", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+
+  await user.type(
+    screen.getByLabelText("参考链接"),
+    "javascript:alert('unsafe')",
+  );
+
+  expect(screen.queryByRole("link", { name: "预览链接" })).toBeNull();
 });
