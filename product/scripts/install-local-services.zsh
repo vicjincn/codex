@@ -30,6 +30,13 @@ if [[ -z "$pnpm_bin" || ! -x "$pnpm_bin" ]]; then
 fi
 
 pnpm_directory=${pnpm_bin:h}
+source_codex_binary="$workspace_root/codex-rs/target/release/codex"
+if [[ ! -x "$source_codex_binary" ]]; then
+  print -u2 -- "The source-built Codex binary is missing: $source_codex_binary"
+  print -u2 -- "Build it first with: (cd $workspace_root/codex-rs && cargo build -p codex-cli --release)"
+  exit 1
+fi
+
 mkdir -p "$launch_agents_dir" "$log_dir"
 
 write_agent() {
@@ -62,6 +69,8 @@ ${program_arguments}  </array>
   <dict>
     <key>PATH</key>
     <string>${pnpm_directory}:/usr/local/bin:/usr/bin:/bin</string>
+    <key>EWS_CODEX_COMMAND</key>
+    <string>${source_codex_binary}</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>

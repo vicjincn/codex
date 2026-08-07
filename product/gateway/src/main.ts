@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CodexProcess } from "./codex-process.js";
@@ -84,6 +84,7 @@ function codexRunService(
   closeTransport: () => void;
 } {
   const directAppServer = process.env.EWS_CODEX_APP_SERVER_COMMAND;
+  const codexCommand = codexCommandFrom(process.env);
   if (bridge && directAppServer) {
     throw new Error(
       "EWS_CODEX_APP_SERVER_COMMAND cannot be used with EWS_CHAT_COMPLETIONS_*; configure a Codex CLI command instead",
@@ -98,11 +99,12 @@ function codexRunService(
         }
       : bridge
         ? {
+            command: codexCommand,
             cwd: workspace,
             args: codexBridgeArgs(bridge),
             env: { ...process.env, EWS_CODEX_BRIDGE_TOKEN: bridge.token },
           }
-        : { cwd: workspace },
+        : { command: codexCommand, cwd: workspace },
   );
   const fixtureRoot = resolve(workspace, "product", "skills");
   const skillCatalog = new CodexSkillCatalog(transport, {
@@ -119,6 +121,20 @@ function codexRunService(
     }),
     closeTransport: () => transport.close(),
   };
+}
+
+function codexCommandFrom(environment: NodeJS.ProcessEnv): string | undefined {
+  const command = environment.EWS_CODEX_COMMAND;
+  if (!command) {
+    return undefined;
+  }
+  if (!isAbsolute(command)) {
+    throw new Error("EWS_CODEX_COMMAND must be an absolute path");
+  }
+  if (!existsSync(command)) {
+    throw new Error("EWS_CODEX_COMMAND must point to an existing Codex binary");
+  }
+  return command;
 }
 
 function codexBridgeArgs(bridge: { baseUrl: string; model: string }): string[] {
