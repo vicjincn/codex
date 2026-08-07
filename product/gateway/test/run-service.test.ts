@@ -14,7 +14,8 @@ test("starts a run with the required app-server handshake without exposing a Cod
     request: "Give me a concise status update.",
   });
 
-  assert.deepEqual(run, { runId: "run_01J0GATEWAY" });
+  assert.equal(run.runId, "run_01J0GATEWAY");
+  assert.match(run.conversationId, /^conversation_[A-Za-z0-9_-]+$/u);
   assert.deepEqual(
     transport.messages.map(({ method }) => method),
     ["initialize", "initialized", "thread/start", "turn/start"],
@@ -27,6 +28,94 @@ test("starts a run with the required app-server handshake without exposing a Cod
     },
   ]);
   assert.doesNotMatch(JSON.stringify(run), /thread_private/);
+});
+
+test("uses persisted Codex threads for history, resume, rename, and archive", async () => {
+  const transport = new FakeTransport({
+    "thread/list": {
+      data: [
+        {
+          id: "thread_private",
+          name: "周五研究会",
+          preview: "研究计划的第一步",
+          createdAt: 1_770_000_000,
+          updatedAt: 1_770_000_060,
+          path: "/private/rollout.jsonl",
+        },
+      ],
+    },
+    "thread/read": {
+      thread: {
+        id: "thread_private",
+        name: "周五研究会",
+        preview: "研究计划的第一步",
+        createdAt: 1_770_000_000,
+        updatedAt: 1_770_000_060,
+        turns: [
+          {
+            items: [
+              {
+                type: "userMessage",
+                id: "item_private_user",
+                content: [{ type: "text", text: "第一轮问题" }],
+              },
+              {
+                type: "agentMessage",
+                id: "item_private_assistant",
+                text: "第一轮回答",
+              },
+            ],
+          },
+        ],
+      },
+    },
+  });
+  const service = new RunService(transport, {
+    createRunId: () => "run_01J0PERSISTED",
+    now: () => "2026-08-07T06:00:00.000Z",
+  });
+
+  const [conversation] = await service.listConversations();
+  assert.deepEqual(conversation, {
+    id: "conversation_AuvBwtHS2XuBDKpZ0fRa",
+    title: "周五研究会",
+    createdAt: "2026-02-02T02:40:00.000Z",
+    updatedAt: "2026-02-02T02:41:00.000Z",
+  });
+  assert.doesNotMatch(JSON.stringify(conversation), /thread_private|rollout/u);
+
+  assert.deepEqual(await service.readConversation(conversation.id), {
+    ...conversation,
+    messages: [
+      { role: "user", content: "第一轮问题" },
+      { role: "assistant", content: "第一轮回答" },
+    ],
+  });
+
+  await service.createRun({
+    conversationId: conversation.id,
+    request: "继续回答",
+  });
+  await service.renameConversation(conversation.id, "本周研究会");
+  await service.archiveConversation(conversation.id);
+
+  assert.deepEqual(
+    transport.messages.map(({ method }) => method),
+    [
+      "initialize",
+      "initialized",
+      "thread/list",
+      "thread/read",
+      "thread/resume",
+      "turn/start",
+      "thread/setName",
+      "thread/archive",
+    ],
+  );
+  assert.deepEqual(transport.messages.at(-2), {
+    method: "thread/setName",
+    params: { threadId: "thread_private", name: "本周研究会" },
+  });
 });
 
 test("projects streaming events and resolves an approval without leaking app-server data", async () => {
@@ -142,11 +231,19 @@ class FakeTransport implements CodexTransport {
     | ((id: string | number, method: string, params: unknown) => void)
     | undefined;
 
+  constructor(private readonly replies: Record<string, unknown> = {}) {}
+
   async request(method: string, params: unknown): Promise<unknown> {
     this.messages.push({ method, params });
 
     if (method === "thread/start") {
       return { thread: { id: "thread_private" } };
+    }
+    if (method === "turn/start") {
+      return { turn: { id: "turn_private" } };
+    }
+    if (method in this.replies) {
+      return this.replies[method];
     }
 
     return {};

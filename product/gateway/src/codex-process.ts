@@ -111,7 +111,11 @@ export class CodexProcess implements CodexTransport {
       }
       this.pending.delete(message.id);
       if (message.error !== undefined) {
-        pending.reject(new Error("codex app-server rejected the request"));
+        pending.reject(
+          new Error(
+            `codex app-server rejected the request: ${rpcErrorMessage(message.error)}`,
+          ),
+        );
       } else {
         pending.resolve(message.result);
       }
@@ -138,4 +142,16 @@ export class CodexProcess implements CodexTransport {
 
 function isRpcId(value: unknown): value is RpcId {
   return typeof value === "string" || typeof value === "number";
+}
+
+function rpcErrorMessage(value: unknown): string {
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    typeof (value as Record<string, unknown>).message === "string"
+  ) {
+    return (value as Record<string, unknown>).message as string;
+  }
+  return "unknown app-server error";
 }

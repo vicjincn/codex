@@ -195,6 +195,12 @@ kbd {
   padding: 0.45rem 0.55rem;
 }
 
+.conversation-list-item > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .conversation-list-item.active {
   background: oklch(90.5% 0.021 256);
   color: oklch(27% 0.035 255);
@@ -335,6 +341,7 @@ h1 {
 
 .header-actions,
 .composer-actions,
+.composer-primary-actions,
 .composer-tools,
 .attached-contexts,
 .message-contexts,
@@ -345,6 +352,54 @@ h1 {
 
 .header-actions {
   gap: 0.42rem;
+}
+
+.conversation-actions {
+  position: relative;
+}
+
+.conversation-menu {
+  background: oklch(99% 0.003 95);
+  border: 1px solid oklch(84% 0.008 95);
+  border-radius: 0.52rem;
+  box-shadow: 0 0.7rem 2rem oklch(25% 0.015 255 / 15%);
+  display: grid;
+  gap: 0.08rem;
+  padding: 0.28rem;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 0.32rem);
+  width: 8.2rem;
+  z-index: 4;
+}
+
+.conversation-menu button {
+  background: transparent;
+  border: 0;
+  border-radius: 0.32rem;
+  font-size: 0.73rem;
+  padding: 0.5rem 0.54rem;
+  text-align: left;
+}
+
+.conversation-menu button:hover {
+  background: oklch(93.5% 0.013 255);
+}
+
+.conversation-menu button.destructive {
+  color: oklch(48% 0.13 28);
+}
+
+.conversation-title-input {
+  background: oklch(97.5% 0.006 95);
+  border: 1px solid oklch(76% 0.03 255);
+  border-radius: 0.32rem;
+  font-size: 0.84rem;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  min-width: 11rem;
+  outline: 0;
+  padding: 0.28rem 0.4rem;
 }
 
 .model-status {
@@ -638,6 +693,10 @@ h1 {
   padding-top: 0.46rem;
 }
 
+.composer-primary-actions {
+  gap: 0.45rem;
+}
+
 .composer-tools {
   gap: 0.12rem;
 }
@@ -686,6 +745,20 @@ h1 {
   background: oklch(83% 0.008 255);
   color: oklch(61% 0.009 255);
   cursor: default;
+}
+
+.stop-control {
+  background: transparent;
+  border: 1px solid oklch(78% 0.024 255);
+  border-radius: 0.38rem;
+  color: oklch(37% 0.038 255);
+  font-size: 0.7rem;
+  font-weight: 650;
+  padding: 0.34rem 0.55rem;
+}
+
+.stop-control:hover {
+  background: oklch(94% 0.012 255);
 }
 
 .context-composer {

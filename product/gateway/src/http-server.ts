@@ -5,11 +5,7 @@ import {
   type ServerResponse,
 } from "node:http";
 
-import type {
-  BrowserRunService,
-  ConversationMessage,
-  StartRunInput,
-} from "./run-service.js";
+import type { BrowserRunService, StartRunInput } from "./run-service.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -17,7 +13,10 @@ export function createHttpServer(service: BrowserRunService): Server {
   return createServer(async (request, response) => {
     try {
       await handleRequest(service, request, response);
-    } catch {
+    } catch (error) {
+      console.error(
+        `Gateway product request failed: ${safeErrorMessage(error)}`,
+      );
       sendJson(response, 400, { error: "Invalid product request" });
     }
   });
@@ -35,10 +34,46 @@ async function handleRequest(
   const runApprovalMatch = url.pathname.match(
     /^\/api\/runs\/(run_[A-Za-z0-9_-]+)\/approve$/u,
   );
+  const runInterruptMatch = url.pathname.match(
+    /^\/api\/runs\/(run_[A-Za-z0-9_-]+)\/interrupt$/u,
+  );
+  const conversationMatch = url.pathname.match(
+    /^\/api\/conversations\/(conversation_[A-Za-z0-9_-]{20})$/u,
+  );
+  const conversationArchiveMatch = url.pathname.match(
+    /^\/api\/conversations\/(conversation_[A-Za-z0-9_-]{20})\/archive$/u,
+  );
 
   if (request.method === "GET" && url.pathname === "/api/skills") {
     const skills = await service.listSkills();
     sendJson(response, 200, { skills });
+    return;
+  }
+
+  if (request.method === "GET" && url.pathname === "/api/conversations") {
+    const conversations = await service.listConversations();
+    sendJson(response, 200, { conversations });
+    return;
+  }
+
+  const conversationId = conversationMatch?.[1];
+  if (request.method === "GET" && typeof conversationId === "string") {
+    const conversation = await service.readConversation(conversationId);
+    sendJson(response, 200, { conversation });
+    return;
+  }
+
+  if (request.method === "PATCH" && typeof conversationId === "string") {
+    const body = await readJson(request);
+    await service.renameConversation(conversationId, parseTitleBody(body));
+    sendJson(response, 204);
+    return;
+  }
+
+  const archiveConversationId = conversationArchiveMatch?.[1];
+  if (request.method === "POST" && typeof archiveConversationId === "string") {
+    await service.archiveConversation(archiveConversationId);
+    sendJson(response, 204);
     return;
   }
 
@@ -60,6 +95,13 @@ async function handleRequest(
     const body = await readJson(request);
     const approvalId = parseApprovalBody(body);
     await service.approve(approvalRunId, approvalId);
+    sendJson(response, 204);
+    return;
+  }
+
+  const interruptRunId = runInterruptMatch?.[1];
+  if (request.method === "POST" && typeof interruptRunId === "string") {
+    await service.interrupt(interruptRunId);
     sendJson(response, 204);
     return;
   }
@@ -114,7 +156,8 @@ function parseCreateRunBody(value: unknown): StartRunInput {
   if (
     !isRecord(value) ||
     Object.keys(value).some(
-      (key) => key !== "request" && key !== "skillName" && key !== "history",
+      (key) =>
+        key !== "request" && key !== "skillName" && key !== "conversationId",
     )
   ) {
     throw new Error("Invalid create-run body");
@@ -125,34 +168,19 @@ function parseCreateRunBody(value: unknown): StartRunInput {
   if (value.skillName !== undefined && !isSkillName(value.skillName)) {
     throw new Error("Invalid Skill name");
   }
-  const history = parseConversationHistory(value.history);
+  if (
+    value.conversationId !== undefined &&
+    !isConversationId(value.conversationId)
+  ) {
+    throw new Error("Invalid conversation ID");
+  }
   return {
     request: value.request,
     ...(value.skillName === undefined ? {} : { skillName: value.skillName }),
-    ...(history === undefined ? {} : { history }),
+    ...(value.conversationId === undefined
+      ? {}
+      : { conversationId: value.conversationId }),
   };
-}
-
-function parseConversationHistory(
-  value: unknown,
-): ConversationMessage[] | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (!Array.isArray(value)) {
-    throw new Error("Invalid conversation history");
-  }
-  return value.map((entry) => {
-    if (
-      !isRecord(entry) ||
-      Object.keys(entry).some((key) => key !== "role" && key !== "content") ||
-      (entry.role !== "assistant" && entry.role !== "user") ||
-      typeof entry.content !== "string"
-    ) {
-      throw new Error("Invalid conversation message");
-    }
-    return { role: entry.role, content: entry.content };
-  });
 }
 
 function isSkillName(value: unknown): value is string {
@@ -170,6 +198,23 @@ function parseApprovalBody(value: unknown): string {
     throw new Error("Invalid approval ID");
   }
   return value.approvalId;
+}
+
+function parseTitleBody(value: unknown): string {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).some((key) => key !== "title") ||
+    typeof value.title !== "string"
+  ) {
+    throw new Error("Invalid conversation title");
+  }
+  return value.title;
+}
+
+function isConversationId(value: unknown): value is string {
+  return (
+    typeof value === "string" && /^conversation_[A-Za-z0-9_-]{20}$/u.test(value)
+  );
 }
 
 function sendJson(
@@ -190,4 +235,12 @@ function sendJson(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function safeErrorMessage(error: unknown): string {
+  const message = error instanceof Error ? error.message : "unknown error";
+  return message
+    .replace(/Bearer\s+[^\s]+/giu, "provider credential")
+    .replace(/(?:[A-Za-z]:)?\/[\w./-]+/gu, "local path")
+    .slice(0, 500);
 }

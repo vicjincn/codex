@@ -1,6 +1,7 @@
 import {
   type FormEvent,
   type KeyboardEvent,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -8,34 +9,51 @@ import {
 
 import type { BrowserVisibleRunEvent } from "@ews/contracts";
 
-import { approveRun, startRun } from "./api.js";
+import {
+  approveRun,
+  archiveConversation,
+  interruptRun,
+  listConversations,
+  readConversation,
+  renameConversation,
+  startRun,
+  type ConversationMessage,
+  type ConversationSummary,
+} from "./api.js";
 import { streamRunEvents } from "./run-stream.js";
 import "./styles.css";
 
 type RunStatus = "idle" | "running" | "completed" | "failed" | "cancelled";
-type ChatRole = "assistant" | "user";
-type ContextKind = "file" | "link";
 
-type ChatMessage = {
+type ChatMessage = ConversationMessage & {
   id: string;
-  role: ChatRole;
-  content: string;
   contextIds: string[];
 };
 
 type ContextItem = {
   id: string;
-  kind: ContextKind;
+  kind: "file" | "link";
   title: string;
   detail: string;
   value: string;
 };
 
+type Conversation = ConversationSummary & {
+  native: boolean;
+  messages: ChatMessage[];
+  contexts: ContextItem[];
+};
+
+type ConversationSession = {
+  conversations: Conversation[];
+  activeConversationId: string;
+};
+
 const ACCOUNT_NAME = "Jinyunfei";
 
 export default function App() {
+  const [session, setSession] = useState<ConversationSession>(initialSession);
   const [request, setRequest] = useState("");
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [liveAssistant, setLiveAssistant] = useState("");
   const [runId, setRunId] = useState<string>();
   const [status, setStatus] = useState<RunStatus>("idle");
@@ -44,30 +62,62 @@ export default function App() {
     useState<Extract<BrowserVisibleRunEvent, { type: "approval.requested" }>>();
   const [approving, setApproving] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [conversationMenuOpen, setConversationMenuOpen] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [deleteArmed, setDeleteArmed] = useState(false);
   const [contextComposerOpen, setContextComposerOpen] = useState(false);
   const [contextUrl, setContextUrl] = useState("");
-  const [contexts, setContexts] = useState<ContextItem[]>([]);
   const [activeContextId, setActiveContextId] = useState<string>();
   const [contextNote, setContextNote] = useState("");
   const stopStream = useRef<(() => void) | undefined>(undefined);
   const liveAssistantRef = useRef("");
-  const nextId = useRef(1);
+  const runConversationId = useRef<string | undefined>(undefined);
+  const messagesScroll = useRef<HTMLDivElement>(null);
 
+  const activeConversation = useMemo(
+    () =>
+      session.conversations.find(
+        (conversation) => conversation.id === session.activeConversationId,
+      ) ?? session.conversations[0],
+    [session],
+  );
+  const messages = activeConversation?.messages ?? [];
+  const contexts = activeConversation?.contexts ?? [];
   const activeContext = useMemo(
     () => contexts.find((context) => context.id === activeContextId),
     [activeContextId, contexts],
   );
 
-  function createId(prefix: string): string {
-    const id = `${prefix}-${nextId.current}`;
-    nextId.current += 1;
-    return id;
+  useEffect(() => {
+    void refreshNativeConversations();
+  }, []);
+  useEffect(() => () => stopStream.current?.(), []);
+  useEffect(() => {
+    const scrollable = messagesScroll.current;
+    if (scrollable) {
+      scrollable.scrollTop = scrollable.scrollHeight;
+    }
+  }, [messages, liveAssistant, pendingApproval]);
+
+  function replaceConversation(
+    conversationId: string,
+    update: (conversation: Conversation) => Conversation,
+  ): void {
+    setSession((current) => ({
+      ...current,
+      conversations: current.conversations.map((conversation) =>
+        conversation.id === conversationId
+          ? update(conversation)
+          : conversation,
+      ),
+    }));
   }
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const content = request.trim();
-    if (!content || status === "running") {
+    if (!content || status === "running" || !activeConversation) {
       return;
     }
 
@@ -79,23 +129,47 @@ export default function App() {
     liveAssistantRef.current = "";
     setLiveAssistant("");
 
-    const history = messages.map(({ role, content: messageContent }) => ({
-      role,
-      content: messageContent,
-    }));
+    const conversationId = activeConversation.id;
+    runConversationId.current = conversationId;
     const userMessage: ChatMessage = {
       id: createId("message"),
       role: "user",
       content,
-      contextIds: contexts.map((context) => context.id),
+      contextIds: activeConversation.contexts.map((context) => context.id),
     };
-    setMessages((current) => [...current, userMessage]);
+    replaceConversation(conversationId, (conversation) => ({
+      ...conversation,
+      title:
+        conversation.messages.length === 0
+          ? titleForConversation(content)
+          : conversation.title,
+      updatedAt: now(),
+      messages: [...conversation.messages, userMessage],
+    }));
 
     try {
       const run = await startRun({
         request: content,
-        ...(history.length ? { history } : {}),
+        ...(activeConversation.native
+          ? { conversationId: activeConversation.id }
+          : {}),
       });
+      if (!activeConversation.native) {
+        runConversationId.current = run.conversationId;
+        setSession((current) => ({
+          activeConversationId: run.conversationId,
+          conversations: current.conversations.map((conversation) =>
+            conversation.id === conversationId
+              ? {
+                  ...conversation,
+                  id: run.conversationId,
+                  native: true,
+                  updatedAt: now(),
+                }
+              : conversation,
+          ),
+        }));
+      }
       setRunId(run.runId);
       stopStream.current = streamRunEvents(
         run.runId,
@@ -126,20 +200,28 @@ export default function App() {
     }
 
     const response = liveAssistantRef.current.trim();
-    if (response) {
-      setMessages((current) => [
-        ...current,
-        {
-          id: createId("message"),
-          role: "assistant",
-          content: response,
-          contextIds: [],
-        },
-      ]);
+    if (response && runConversationId.current) {
+      const conversationId = runConversationId.current;
+      replaceConversation(conversationId, (conversation) => ({
+        ...conversation,
+        updatedAt: now(),
+        messages: [
+          ...conversation.messages,
+          {
+            id: createId("message"),
+            role: "assistant",
+            content: response,
+            contextIds: [],
+          },
+        ],
+      }));
     }
     liveAssistantRef.current = "";
+    runConversationId.current = undefined;
     setLiveAssistant("");
     setStatus(event.status);
+    setRunId(undefined);
+    void refreshNativeConversations();
     if (event.status === "failed") {
       setError("模型没有完成这次回答，请稍后重试。");
     }
@@ -162,9 +244,56 @@ export default function App() {
   }
 
   function startNewChat(): void {
-    stopStream.current?.();
+    if (status === "running") {
+      setError("当前对话正在生成，请先等待完成。");
+      return;
+    }
+    const conversation = createDraftConversation();
+    setSession((current) => ({
+      conversations: [conversation, ...current.conversations],
+      activeConversationId: conversation.id,
+    }));
+    resetConversationView();
+  }
+
+  async function selectConversation(conversationId: string): Promise<void> {
+    if (status === "running") {
+      setError("当前对话正在生成，请先等待完成。");
+      return;
+    }
+    const selected = session.conversations.find(
+      (conversation) => conversation.id === conversationId,
+    );
+    if (!selected) {
+      return;
+    }
+    resetConversationView();
+    if (!selected.native) {
+      setSession((current) => ({
+        ...current,
+        activeConversationId: conversationId,
+      }));
+      return;
+    }
+    try {
+      const conversation = await readConversation(conversationId);
+      setSession((current) => ({
+        activeConversationId: conversation.id,
+        conversations: current.conversations.map((entry) =>
+          entry.id === conversation.id
+            ? conversationForView(conversation, entry.contexts)
+            : entry,
+        ),
+      }));
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "无法读取此 Codex 对话。",
+      );
+    }
+  }
+
+  function resetConversationView(): void {
     setRequest("");
-    setMessages([]);
     setLiveAssistant("");
     liveAssistantRef.current = "";
     setRunId(undefined);
@@ -172,30 +301,106 @@ export default function App() {
     setError(undefined);
     setPendingApproval(undefined);
     setActiveContextId(undefined);
+    setContextComposerOpen(false);
+    setConversationMenuOpen(false);
+    setEditingTitle(false);
+    setDeleteArmed(false);
+  }
+
+  function beginRename(): void {
+    if (!activeConversation) {
+      return;
+    }
+    setTitleDraft(activeConversation.title);
+    setEditingTitle(true);
+    setConversationMenuOpen(false);
+  }
+
+  async function commitTitle(): Promise<void> {
+    if (!activeConversation) {
+      return;
+    }
+    const title = titleForConversation(titleDraft);
+    try {
+      if (activeConversation.native) {
+        await renameConversation(activeConversation.id, title);
+      }
+      replaceConversation(activeConversation.id, (conversation) => ({
+        ...conversation,
+        title,
+        updatedAt: now(),
+      }));
+      setEditingTitle(false);
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "无法重命名此 Codex 对话。",
+      );
+    }
+  }
+
+  function requestDelete(): void {
+    if (deleteArmed) {
+      void deleteActiveConversation();
+      return;
+    }
+    setDeleteArmed(true);
+  }
+
+  async function deleteActiveConversation(): Promise<void> {
+    if (!activeConversation || status === "running") {
+      return;
+    }
+    try {
+      if (activeConversation.native) {
+        await archiveConversation(activeConversation.id);
+      }
+      setSession((current) => {
+        const remaining = current.conversations.filter(
+          (conversation) => conversation.id !== activeConversation.id,
+        );
+        const fallback = remaining[0] ?? createDraftConversation();
+        return {
+          conversations: remaining.length ? remaining : [fallback],
+          activeConversationId: fallback.id,
+        };
+      });
+      resetConversationView();
+      void refreshNativeConversations();
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "无法归档此 Codex 对话。",
+      );
+    }
   }
 
   function addLinkContext(): void {
+    if (!activeConversation) {
+      return;
+    }
     const url = safeHttpUrl(contextUrl);
     if (!url) {
       setError("请添加以 http:// 或 https:// 开头的链接。");
       return;
     }
-    const title = new URL(url).hostname;
     const context: ContextItem = {
       id: createId("context"),
       kind: "link",
-      title,
+      title: new URL(url).hostname,
       detail: "网页链接",
       value: url,
     };
-    setContexts((current) => [...current, context]);
+    replaceConversation(activeConversation.id, (conversation) => ({
+      ...conversation,
+      updatedAt: now(),
+      contexts: [...conversation.contexts, context],
+    }));
     setContextUrl("");
     setContextComposerOpen(false);
     setError(undefined);
   }
 
   function addFiles(files: FileList | null): void {
-    if (!files?.length) {
+    if (!files?.length || !activeConversation) {
       return;
     }
     const additions = Array.from(files).map((file) => ({
@@ -206,12 +411,38 @@ export default function App() {
       value:
         "此处保留文件预览的位置。实际读取与权限控制会在后续的本地能力层接入。",
     }));
-    setContexts((current) => [...current, ...additions]);
+    replaceConversation(activeConversation.id, (conversation) => ({
+      ...conversation,
+      updatedAt: now(),
+      contexts: [...conversation.contexts, ...additions],
+    }));
   }
 
   function openContext(contextId: string): void {
     setActiveContextId(contextId);
     setContextNote("");
+  }
+
+  async function stopRun(): Promise<void> {
+    if (!runId) {
+      return;
+    }
+    try {
+      await interruptRun(runId);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "无法停止当前运行。");
+    }
+  }
+
+  async function refreshNativeConversations(): Promise<void> {
+    try {
+      const summaries = await listConversations();
+      setSession((current) => mergeNativeConversations(current, summaries));
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "无法加载 Codex 对话历史。",
+      );
+    }
   }
 
   function handleComposerKeyDown(
@@ -248,13 +479,22 @@ export default function App() {
             <Chevron />
           </button>
           <nav className="conversation-list" aria-label="项目对话">
-            <button type="button" className="conversation-list-item active">
-              <span>Expert Workbench</span>
-              <span className="conversation-time">现在</span>
-            </button>
-            <button type="button" className="conversation-list-item">
-              <span>新的对话</span>
-            </button>
+            {session.conversations.map((conversation) => (
+              <button
+                type="button"
+                className={`conversation-list-item ${
+                  conversation.id === activeConversation?.id ? "active" : ""
+                }`}
+                aria-pressed={conversation.id === activeConversation?.id}
+                key={conversation.id}
+                onClick={() => selectConversation(conversation.id)}
+              >
+                <span>{conversation.title}</span>
+                <span className="conversation-time">
+                  {relativeTime(conversation.updatedAt)}
+                </span>
+              </button>
+            ))}
           </nav>
         </section>
 
@@ -298,25 +538,71 @@ export default function App() {
         <header className="stage-header">
           <div className="title-group">
             <span className="header-project">EWS-Codex</span>
-            <h1 id="chat-title">Expert Workbench</h1>
+            {editingTitle ? (
+              <input
+                aria-label="对话标题"
+                className="conversation-title-input"
+                value={titleDraft}
+                onBlur={commitTitle}
+                onChange={(event) => setTitleDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.currentTarget.blur();
+                  }
+                  if (event.key === "Escape") {
+                    setEditingTitle(false);
+                  }
+                }}
+                autoFocus
+              />
+            ) : (
+              <h1 id="chat-title">{activeConversation?.title}</h1>
+            )}
           </div>
           <div className="header-actions">
             <span className={`model-status status-${status}`}>
               <span aria-hidden="true" />
               {status === "running" ? "正在回答" : "HY3-Ioa"}
             </span>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="更多操作"
-              title="更多操作"
-            >
-              <More />
-            </button>
+            <div className="conversation-actions">
+              {conversationMenuOpen ? (
+                <div
+                  className="conversation-menu"
+                  role="menu"
+                  aria-label="对话操作菜单"
+                >
+                  <button type="button" role="menuitem" onClick={beginRename}>
+                    重命名
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={deleteArmed ? "destructive" : undefined}
+                    onClick={requestDelete}
+                  >
+                    {deleteArmed ? "确认归档" : "归档对话"}
+                  </button>
+                </div>
+              ) : null}
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="更多操作"
+                aria-expanded={conversationMenuOpen}
+                aria-haspopup="menu"
+                title="更多操作"
+                onClick={() => {
+                  setConversationMenuOpen((open) => !open);
+                  setDeleteArmed(false);
+                }}
+              >
+                <More />
+              </button>
+            </div>
           </div>
         </header>
 
-        <div className="messages-scroll">
+        <div className="messages-scroll" ref={messagesScroll}>
           {messages.length === 0 && !liveAssistant ? (
             <Welcome onSuggestion={setRequest} />
           ) : (
@@ -429,14 +715,26 @@ export default function App() {
                 本机 Gateway · 密钥不离开本机
               </span>
             </div>
-            <button
-              type="submit"
-              className="send-control"
-              aria-label="发送"
-              disabled={!request.trim() || status === "running"}
-            >
-              <ArrowUp />
-            </button>
+            <div className="composer-primary-actions">
+              <button
+                type="submit"
+                className="send-control"
+                aria-label="发送"
+                disabled={!request.trim() || status === "running"}
+              >
+                <ArrowUp />
+              </button>
+              {status === "running" ? (
+                <button
+                  type="button"
+                  className="stop-control"
+                  aria-label="停止生成"
+                  onClick={() => void stopRun()}
+                >
+                  停止
+                </button>
+              ) : null}
+            </div>
           </div>
         </form>
       </section>
@@ -490,6 +788,95 @@ export default function App() {
       ) : null}
     </main>
   );
+}
+
+function initialSession(): ConversationSession {
+  const conversation = createDraftConversation();
+  return {
+    conversations: [conversation],
+    activeConversationId: conversation.id,
+  };
+}
+
+function createDraftConversation(): Conversation {
+  const timestamp = now();
+  return {
+    id: createId("draft"),
+    title: "新的对话",
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    native: false,
+    messages: [],
+    contexts: [],
+  };
+}
+
+function conversationForView(
+  conversation: {
+    id: string;
+    title: string;
+    createdAt: string;
+    updatedAt: string;
+    messages: ConversationMessage[];
+  },
+  contexts: ContextItem[] = [],
+): Conversation {
+  return {
+    ...conversation,
+    native: true,
+    messages: conversation.messages.map((message, index) => ({
+      ...message,
+      id: `${conversation.id}-message-${index}`,
+      contextIds: [],
+    })),
+    contexts,
+  };
+}
+
+function summaryForView(summary: ConversationSummary): Conversation {
+  return {
+    ...summary,
+    native: true,
+    messages: [],
+    contexts: [],
+  };
+}
+
+function mergeNativeConversations(
+  current: ConversationSession,
+  summaries: readonly ConversationSummary[],
+): ConversationSession {
+  const existing = new Map(
+    current.conversations
+      .filter((conversation) => conversation.native)
+      .map((conversation) => [conversation.id, conversation]),
+  );
+  const native = summaries.map((summary) => {
+    const previous = existing.get(summary.id);
+    return previous
+      ? { ...previous, ...summary, native: true }
+      : summaryForView(summary);
+  });
+  const activeNative = current.conversations.find(
+    (conversation) =>
+      conversation.id === current.activeConversationId && conversation.native,
+  );
+  if (
+    activeNative &&
+    !native.some((conversation) => conversation.id === activeNative.id)
+  ) {
+    native.unshift(activeNative);
+  }
+  const drafts = current.conversations.filter(
+    (conversation) => !conversation.native,
+  );
+  const conversations = [...drafts, ...native];
+  const activeConversationId = conversations.some(
+    (conversation) => conversation.id === current.activeConversationId,
+  )
+    ? current.activeConversationId
+    : (conversations[0]?.id ?? createDraftConversation().id);
+  return { conversations, activeConversationId };
 }
 
 function Welcome({ onSuggestion }: { onSuggestion: (value: string) => void }) {
@@ -590,6 +977,39 @@ function formatFileSize(size: number): string {
     return `${Math.round(size / 1_024)} KB`;
   }
   return `${Math.round(size / (1_024 * 1_024))} MB`;
+}
+
+function relativeTime(timestamp: string): string {
+  const elapsed = Math.max(0, Date.now() - Date.parse(timestamp));
+  if (elapsed < 60_000) {
+    return "现在";
+  }
+  if (elapsed < 3_600_000) {
+    return `${Math.floor(elapsed / 60_000)} 分钟前`;
+  }
+  if (elapsed < 86_400_000) {
+    return `${Math.floor(elapsed / 3_600_000)} 小时前`;
+  }
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+  }).format(new Date(timestamp));
+}
+
+function titleForConversation(request: string): string {
+  const compact = request.replace(/\s+/gu, " ").trim();
+  if (!compact) {
+    return "新的对话";
+  }
+  return compact.length > 28 ? `${compact.slice(0, 28)}…` : compact;
+}
+
+function now(): string {
+  return new Date().toISOString();
+}
+
+function createId(prefix: string): string {
+  return `${prefix}-${crypto.randomUUID()}`;
 }
 
 function Mark() {

@@ -1,10 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import {
   parseBrowserVisibleRunEvent,
   type BrowserVisibleRunEvent,
   type RunCompletionStatus,
 } from "@ews/contracts";
+
 import type { BrowserSkill, ResolvedSkill } from "./skill-catalog.js";
 
 export type CodexTransport = {
@@ -22,17 +23,29 @@ export type ConversationMessage = {
   content: string;
 };
 
+export type ConversationSummary = {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type Conversation = ConversationSummary & {
+  messages: ConversationMessage[];
+};
+
 type RunServiceOptions = {
   createRunId?: () => string;
   createApprovalId?: () => string;
   now?: () => string;
   skillCatalog?: SkillCatalog;
+  conversationModelProvider?: string;
 };
 
 export type StartRunInput = {
   request: string;
+  conversationId?: string;
   skillName?: string;
-  history?: readonly ConversationMessage[];
 };
 
 type SkillCatalog = {
@@ -42,11 +55,17 @@ type SkillCatalog = {
 
 export type PublicRun = {
   runId: string;
+  conversationId: string;
 };
 
 export type BrowserRunService = {
   createRun(input: StartRunInput): Promise<PublicRun>;
   eventsFor(runId: string): readonly BrowserVisibleRunEvent[];
+  listConversations(): Promise<ConversationSummary[]>;
+  readConversation(conversationId: string): Promise<Conversation>;
+  renameConversation(conversationId: string, title: string): Promise<void>;
+  archiveConversation(conversationId: string): Promise<void>;
+  interrupt(runId: string): Promise<void>;
   listSkills(): Promise<BrowserSkill[]>;
   subscribe(
     runId: string,
@@ -57,24 +76,30 @@ export type BrowserRunService = {
 
 type PendingApproval = {
   id: string | number;
-  method: string;
 };
 
 type ManagedRun = {
   runId: string;
   codexThreadId: string;
+  codexTurnId: string;
   events: BrowserVisibleRunEvent[];
   listeners: Set<(event: BrowserVisibleRunEvent) => void>;
   approvals: Map<string, PendingApproval>;
   terminal: boolean;
 };
 
+/**
+ * Browser-safe projection over Codex app-server threads. The browser receives
+ * stable product IDs while Codex thread and turn IDs remain inside the Gateway.
+ */
 export class RunService implements BrowserRunService {
   private readonly createRunId: () => string;
   private readonly createApprovalId: () => string;
   private readonly now: () => string;
   private readonly skillCatalog: SkillCatalog | undefined;
+  private readonly conversationModelProvider: string | undefined;
   private readonly runs = new Map<string, ManagedRun>();
+  private readonly threadByConversationId = new Map<string, string>();
   private initialization: Promise<void> | undefined;
 
   constructor(
@@ -86,6 +111,7 @@ export class RunService implements BrowserRunService {
       options.createApprovalId ?? (() => `approval_${randomUUID()}`);
     this.now = options.now ?? (() => new Date().toISOString());
     this.skillCatalog = options.skillCatalog;
+    this.conversationModelProvider = options.conversationModelProvider;
 
     this.transport.onNotification((method, params) => {
       this.handleNotification(method, params);
@@ -104,23 +130,23 @@ export class RunService implements BrowserRunService {
     const selectedSkill = input.skillName
       ? await this.requireSkillCatalog().resolve(input.skillName)
       : undefined;
-    const threadStart = await this.transport.request("thread/start", {
-      ephemeral: true,
-      approvalPolicy: "on-request",
-      approvalsReviewer: "user",
-    });
-    const codexThreadId = threadIdFrom(threadStart);
+    const codexThreadId = input.conversationId
+      ? await this.resumeConversation(input.conversationId)
+      : await this.startConversation();
+    const conversationId = conversationIdFor(codexThreadId);
+    this.threadByConversationId.set(conversationId, codexThreadId);
+
     const runId = this.createRunId();
     const run: ManagedRun = {
       runId,
       codexThreadId,
+      codexTurnId: "",
       events: [],
       listeners: new Set(),
       approvals: new Map(),
       terminal: false,
     };
     this.runs.set(runId, run);
-
     this.emit(runId, {
       type: "run.started",
       runId,
@@ -128,19 +154,90 @@ export class RunService implements BrowserRunService {
     });
 
     try {
-      await this.transport.request("turn/start", {
+      const turnStart = await this.transport.request("turn/start", {
         threadId: codexThreadId,
         input: turnInput(input.request, selectedSkill),
       });
+      run.codexTurnId = turnIdFrom(turnStart);
     } catch {
       this.complete(runId, "failed");
     }
 
-    return { runId };
+    return { runId, conversationId };
   }
 
   eventsFor(runId: string): readonly BrowserVisibleRunEvent[] {
     return this.requireRun(runId).events;
+  }
+
+  async listConversations(): Promise<ConversationSummary[]> {
+    await this.ensureInitialized();
+    const response = await this.transport.request("thread/list", {
+      limit: 100,
+      archived: false,
+      ...(this.conversationModelProvider
+        ? { modelProviders: [this.conversationModelProvider] }
+        : {}),
+    });
+    const threads =
+      isRecord(response) && Array.isArray(response.data) ? response.data : [];
+    return threads.flatMap((thread) => {
+      const summary = conversationSummaryFromThread(thread);
+      if (summary) {
+        this.threadByConversationId.set(summary.id, thread.id as string);
+        return [summary];
+      }
+      return [];
+    });
+  }
+
+  async readConversation(conversationId: string): Promise<Conversation> {
+    await this.ensureInitialized();
+    const codexThreadId = await this.codexThreadIdFor(conversationId);
+    const response = await this.transport.request("thread/read", {
+      threadId: codexThreadId,
+      includeTurns: true,
+    });
+    if (!isRecord(response) || !isRecord(response.thread)) {
+      throw new Error("Codex did not return the requested thread");
+    }
+    const summary = conversationSummaryFromThread(response.thread);
+    if (!summary) {
+      throw new Error("Codex returned an invalid thread");
+    }
+    this.threadByConversationId.set(summary.id, codexThreadId);
+    return { ...summary, messages: messagesFromThread(response.thread) };
+  }
+
+  async renameConversation(
+    conversationId: string,
+    title: string,
+  ): Promise<void> {
+    const name = title.trim().slice(0, 120);
+    if (!name) {
+      throw new Error("A conversation title is required");
+    }
+    await this.transport.request("thread/setName", {
+      threadId: await this.codexThreadIdFor(conversationId),
+      name,
+    });
+  }
+
+  async archiveConversation(conversationId: string): Promise<void> {
+    const codexThreadId = await this.codexThreadIdFor(conversationId);
+    await this.transport.request("thread/archive", { threadId: codexThreadId });
+    this.threadByConversationId.delete(conversationId);
+  }
+
+  async interrupt(runId: string): Promise<void> {
+    const run = this.requireRun(runId);
+    if (run.terminal || !run.codexTurnId) {
+      return;
+    }
+    await this.transport.request("turn/interrupt", {
+      threadId: run.codexThreadId,
+      turnId: run.codexTurnId,
+    });
   }
 
   async listSkills(): Promise<BrowserSkill[]> {
@@ -166,6 +263,37 @@ export class RunService implements BrowserRunService {
 
     run.approvals.delete(approvalId);
     await this.transport.respond(pending.id, { decision: "accept" });
+  }
+
+  private async startConversation(): Promise<string> {
+    const threadStart = await this.transport.request("thread/start", {
+      ephemeral: false,
+      approvalPolicy: "on-request",
+      approvalsReviewer: "user",
+    });
+    return threadIdFrom(threadStart);
+  }
+
+  private async resumeConversation(conversationId: string): Promise<string> {
+    const codexThreadId = await this.codexThreadIdFor(conversationId);
+    await this.transport.request("thread/resume", { threadId: codexThreadId });
+    return codexThreadId;
+  }
+
+  private async codexThreadIdFor(conversationId: string): Promise<string> {
+    if (!isConversationId(conversationId)) {
+      throw new Error("Unknown conversation");
+    }
+    const known = this.threadByConversationId.get(conversationId);
+    if (known) {
+      return known;
+    }
+    await this.listConversations();
+    const resolved = this.threadByConversationId.get(conversationId);
+    if (!resolved) {
+      throw new Error("Unknown conversation");
+    }
+    return resolved;
   }
 
   private ensureInitialized(): Promise<void> {
@@ -231,7 +359,7 @@ export class RunService implements BrowserRunService {
     }
 
     const approvalId = this.createApprovalId();
-    run.approvals.set(approvalId, { id, method });
+    run.approvals.set(approvalId, { id });
     this.emit(run.runId, {
       type: "approval.requested",
       runId: run.runId,
@@ -296,9 +424,70 @@ export class RunService implements BrowserRunService {
         return run;
       }
     }
-
     return undefined;
   }
+}
+
+function conversationSummaryFromThread(
+  value: unknown,
+): ConversationSummary | undefined {
+  if (
+    !isRecord(value) ||
+    !isNonEmptyString(value.id) ||
+    typeof value.createdAt !== "number" ||
+    typeof value.updatedAt !== "number"
+  ) {
+    return undefined;
+  }
+  const preview = typeof value.preview === "string" ? value.preview.trim() : "";
+  const name = typeof value.name === "string" ? value.name.trim() : "";
+  return {
+    id: conversationIdFor(value.id),
+    title: (name || preview || "新的对话").slice(0, 120),
+    createdAt: new Date(value.createdAt * 1_000).toISOString(),
+    updatedAt: new Date(value.updatedAt * 1_000).toISOString(),
+  };
+}
+
+function messagesFromThread(
+  thread: Record<string, unknown>,
+): ConversationMessage[] {
+  if (!Array.isArray(thread.turns)) {
+    return [];
+  }
+  return thread.turns.flatMap((turn) => {
+    if (!isRecord(turn) || !Array.isArray(turn.items)) {
+      return [];
+    }
+    return turn.items.flatMap(messageFromItem);
+  });
+}
+
+function messageFromItem(value: unknown): ConversationMessage[] {
+  if (!isRecord(value)) {
+    return [];
+  }
+  if (value.type === "agentMessage" && typeof value.text === "string") {
+    return [{ role: "assistant", content: value.text }];
+  }
+  if (value.type === "userMessage" && Array.isArray(value.content)) {
+    const content = value.content
+      .filter(isRecord)
+      .map((part) => (typeof part.text === "string" ? part.text : ""))
+      .filter(Boolean)
+      .join("\n");
+    return content ? [{ role: "user", content }] : [];
+  }
+  return [];
+}
+
+function conversationIdFor(codexThreadId: string): string {
+  const digest = createHash("sha256").update(codexThreadId).digest("base64url");
+  return `conversation_${digest.slice(0, 20)}`;
+}
+
+function isConversationId(value: string): boolean {
+  return /^conversation_[A-Za-z0-9_-]{20}$/u.test(value);
 }
 
 function threadIdFrom(value: unknown): string {
@@ -310,6 +499,17 @@ function threadIdFrom(value: unknown): string {
     throw new Error("app-server thread/start did not return a thread ID");
   }
   return value.thread.id;
+}
+
+function turnIdFrom(value: unknown): string {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.turn) ||
+    !isNonEmptyString(value.turn.id)
+  ) {
+    throw new Error("app-server turn/start did not return a turn ID");
+  }
+  return value.turn.id;
 }
 
 function completionStatus(value: unknown): RunCompletionStatus {

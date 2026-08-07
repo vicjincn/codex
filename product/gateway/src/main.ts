@@ -1,10 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ChatCompletionsRunService } from "./chat-completions-service.js";
 import { CodexProcess } from "./codex-process.js";
 import { createHttpServer } from "./http-server.js";
+import { createResponsesBridge } from "./responses-bridge.js";
 import { RunService, type BrowserRunService } from "./run-service.js";
 import { CodexSkillCatalog } from "./skill-catalog.js";
 
@@ -21,22 +22,7 @@ if (!Number.isInteger(port) || port < 0 || port > 65_535) {
   throw new Error("EWS_GATEWAY_PORT must be a valid TCP port");
 }
 
-const chatConfiguration = chatConfigurationFrom(process.env);
-const { service, closeTransport } = chatConfiguration
-  ? {
-      service: new ChatCompletionsRunService(chatConfiguration),
-      closeTransport: undefined,
-    }
-  : codexRunService(workspace);
-const server = createHttpServer(service);
-server.listen(port, "127.0.0.1");
-
-const close = (): void => {
-  closeTransport?.();
-  server.close();
-};
-process.once("SIGINT", close);
-process.once("SIGTERM", close);
+void startGateway();
 
 function chatConfigurationFrom(
   environment: NodeJS.ProcessEnv,
@@ -55,11 +41,54 @@ function chatConfigurationFrom(
   return { baseUrl, apiKey, model };
 }
 
-function codexRunService(workspace: string): {
+async function startGateway(): Promise<void> {
+  const chatConfiguration = chatConfigurationFrom(process.env);
+  const bridgeToken = chatConfiguration ? randomUUID() : undefined;
+  const bridge = chatConfiguration
+    ? createResponsesBridge({ ...chatConfiguration, accessToken: bridgeToken })
+    : undefined;
+  const bridgeBaseUrl = bridge ? await listen(bridge) : undefined;
+  const { service, closeTransport } = codexRunService(
+    workspace,
+    chatConfiguration && bridgeBaseUrl && bridgeToken
+      ? {
+          baseUrl: bridgeBaseUrl,
+          model: chatConfiguration.model,
+          token: bridgeToken,
+        }
+      : undefined,
+  );
+  const server = createHttpServer(service);
+  server.listen(port, "127.0.0.1");
+
+  const close = (): void => {
+    closeTransport();
+    bridge?.close();
+    server.close();
+  };
+  process.once("SIGINT", close);
+  process.once("SIGTERM", close);
+}
+
+function codexRunService(
+  workspace: string,
+  bridge:
+    | {
+        baseUrl: string;
+        model: string;
+        token: string;
+      }
+    | undefined,
+): {
   service: BrowserRunService;
   closeTransport: () => void;
 } {
   const directAppServer = process.env.EWS_CODEX_APP_SERVER_COMMAND;
+  if (bridge && directAppServer) {
+    throw new Error(
+      "EWS_CODEX_APP_SERVER_COMMAND cannot be used with EWS_CHAT_COMPLETIONS_*; configure a Codex CLI command instead",
+    );
+  }
   const transport = CodexProcess.start(
     directAppServer
       ? {
@@ -67,7 +96,13 @@ function codexRunService(workspace: string): {
           args: ["--listen", "stdio://"],
           cwd: workspace,
         }
-      : { cwd: workspace },
+      : bridge
+        ? {
+            cwd: workspace,
+            args: codexBridgeArgs(bridge),
+            env: { ...process.env, EWS_CODEX_BRIDGE_TOKEN: bridge.token },
+          }
+        : { cwd: workspace },
   );
   const fixtureRoot = resolve(workspace, "product", "skills");
   const skillCatalog = new CodexSkillCatalog(transport, {
@@ -78,7 +113,45 @@ function codexRunService(workspace: string): {
     },
   });
   return {
-    service: new RunService(transport, { skillCatalog }),
+    service: new RunService(transport, {
+      skillCatalog,
+      ...(bridge ? { conversationModelProvider: "ews_chat_bridge" } : {}),
+    }),
     closeTransport: () => transport.close(),
   };
+}
+
+function codexBridgeArgs(bridge: { baseUrl: string; model: string }): string[] {
+  return [
+    "app-server",
+    "-c",
+    'model_provider="ews_chat_bridge"',
+    "-c",
+    `model=${tomlString(bridge.model)}`,
+    "-c",
+    'model_providers.ews_chat_bridge.name="EWS Chat bridge"',
+    "-c",
+    `model_providers.ews_chat_bridge.base_url=${tomlString(`${bridge.baseUrl}/v1`)}`,
+    "-c",
+    'model_providers.ews_chat_bridge.env_key="EWS_CODEX_BRIDGE_TOKEN"',
+    "-c",
+    'model_providers.ews_chat_bridge.wire_api="responses"',
+    "--listen",
+    "stdio://",
+  ];
+}
+
+function tomlString(value: string): string {
+  return JSON.stringify(value);
+}
+
+async function listen(
+  server: ReturnType<typeof createResponsesBridge>,
+): Promise<string> {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    throw new Error("The local Responses bridge did not bind a TCP port");
+  }
+  return `http://127.0.0.1:${address.port}`;
 }

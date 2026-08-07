@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 
 const runId = "run_01J0E2E";
+const conversationId = "conversation_AuvBwtHS2XuBDKpZ0fRa";
 const approvalId = "approval_01J0E2E";
 const longReply = Array.from(
   { length: 80 },
@@ -8,6 +9,7 @@ const longReply = Array.from(
     `第 ${index + 1} 段：这是用于验证长对话滚动行为的回复内容。`,
 ).join("\n\n");
 let stream;
+let hasConversation = false;
 
 const send = (event) =>
   stream?.write(`event: run-event\ndata: ${JSON.stringify(event)}\n\n`);
@@ -29,12 +31,32 @@ createServer(async (request, response) => {
     return;
   }
 
+  if (request.method === "GET" && request.url === "/api/conversations") {
+    response.writeHead(200, { "Content-Type": "application/json" });
+    response.end(
+      JSON.stringify({
+        conversations: hasConversation
+          ? [
+              {
+                id: conversationId,
+                title: "继续这个分析。",
+                createdAt: "2026-08-07T00:00:00.000Z",
+                updatedAt: "2026-08-07T00:01:00.000Z",
+              },
+            ]
+          : [],
+      }),
+    );
+    return;
+  }
+
   if (request.method === "POST" && request.url === "/api/runs") {
     for await (const _chunk of request) {
       // Consume the browser request body; its contents are not inspected by this mock.
     }
+    hasConversation = true;
     response.writeHead(201, { "Content-Type": "application/json" });
-    response.end(JSON.stringify({ runId }));
+    response.end(JSON.stringify({ runId, conversationId }));
     return;
   }
 
@@ -73,6 +95,15 @@ createServer(async (request, response) => {
     for await (const _chunk of request) {
       // Consume the browser request body; its contents are not inspected by this mock.
     }
+    response.writeHead(204);
+    response.end();
+    return;
+  }
+
+  if (
+    request.method === "POST" &&
+    request.url === `/api/runs/${runId}/interrupt`
+  ) {
     response.writeHead(204);
     response.end();
     return;
