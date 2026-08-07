@@ -1,474 +1,645 @@
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type KeyboardEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import type { BrowserVisibleRunEvent } from "@ews/contracts";
 
-import { approveRun, listSkills, startRun, type BrowserSkill } from "./api.js";
+import { approveRun, startRun } from "./api.js";
 import { streamRunEvents } from "./run-stream.js";
 import "./styles.css";
 
 type RunStatus = "idle" | "running" | "completed" | "failed" | "cancelled";
+type ChatRole = "assistant" | "user";
+type ContextKind = "file" | "link";
 
-const DEFAULT_DOCUMENT =
-  "在这里记录问题、判断依据与下一步行动。此草稿仅在当前页面暂存。";
+type ChatMessage = {
+  id: string;
+  role: ChatRole;
+  content: string;
+  contextIds: string[];
+};
+
+type ContextItem = {
+  id: string;
+  kind: ContextKind;
+  title: string;
+  detail: string;
+  value: string;
+};
+
+const ACCOUNT_NAME = "Jinyunfei";
 
 export default function App() {
   const [request, setRequest] = useState("");
-  const [skills, setSkills] = useState<BrowserSkill[]>([]);
-  const [skillName, setSkillName] = useState("");
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [liveAssistant, setLiveAssistant] = useState("");
   const [runId, setRunId] = useState<string>();
-  const [events, setEvents] = useState<BrowserVisibleRunEvent[]>([]);
   const [status, setStatus] = useState<RunStatus>("idle");
   const [error, setError] = useState<string>();
-  const [approving, setApproving] = useState<string>();
-  const [documentTitle, setDocumentTitle] = useState("研究工作笔记");
-  const [documentBody, setDocumentBody] = useState(DEFAULT_DOCUMENT);
-  const [referenceLink, setReferenceLink] = useState("");
+  const [pendingApproval, setPendingApproval] =
+    useState<Extract<BrowserVisibleRunEvent, { type: "approval.requested" }>>();
+  const [approving, setApproving] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [contextComposerOpen, setContextComposerOpen] = useState(false);
+  const [contextUrl, setContextUrl] = useState("");
+  const [contexts, setContexts] = useState<ContextItem[]>([]);
+  const [activeContextId, setActiveContextId] = useState<string>();
+  const [contextNote, setContextNote] = useState("");
   const stopStream = useRef<(() => void) | undefined>(undefined);
+  const liveAssistantRef = useRef("");
+  const nextId = useRef(1);
 
-  useEffect(() => {
-    void listSkills()
-      .then(setSkills)
-      .catch(() => setSkills([]));
-    return () => stopStream.current?.();
-  }, []);
+  const activeContext = useMemo(
+    () => contexts.find((context) => context.id === activeContextId),
+    [activeContextId, contexts],
+  );
 
-  const orderedEvents = useMemo(
-    () =>
-      [...events].sort((left, right) =>
-        left.occurredAt.localeCompare(right.occurredAt),
-      ),
-    [events],
-  );
-  const ledgerEvents = useMemo(
-    () => coalesceAssistantDeltas(orderedEvents),
-    [orderedEvents],
-  );
-  const previewLink = useMemo(
-    () => safeHttpUrl(referenceLink),
-    [referenceLink],
-  );
+  function createId(prefix: string): string {
+    const id = `${prefix}-${nextId.current}`;
+    nextId.current += 1;
+    return id;
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!request.trim() || status === "running") {
+    const content = request.trim();
+    if (!content || status === "running") {
       return;
     }
 
     stopStream.current?.();
     setError(undefined);
-    setEvents([]);
+    setPendingApproval(undefined);
     setStatus("running");
+    setRequest("");
+    liveAssistantRef.current = "";
+    setLiveAssistant("");
+
+    const history = messages.map(({ role, content: messageContent }) => ({
+      role,
+      content: messageContent,
+    }));
+    const userMessage: ChatMessage = {
+      id: createId("message"),
+      role: "user",
+      content,
+      contextIds: contexts.map((context) => context.id),
+    };
+    setMessages((current) => [...current, userMessage]);
 
     try {
       const run = await startRun({
-        request: request.trim(),
-        ...(skillName ? { skillName } : {}),
+        request: content,
+        ...(history.length ? { history } : {}),
       });
       setRunId(run.runId);
       stopStream.current = streamRunEvents(
         run.runId,
-        (nextEvent) => {
-          setEvents((current) => [...current, nextEvent]);
-          if (nextEvent.type === "run.completed") {
-            setStatus(nextEvent.status);
-          }
-        },
+        (nextEvent) => handleRunEvent(nextEvent),
         (message) => {
           setError(message);
           setStatus("failed");
         },
       );
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "无法启动本地运行。");
+      setError(caught instanceof Error ? caught.message : "无法启动对话。");
       setStatus("failed");
     }
   }
 
-  async function approve(
-    event: Extract<BrowserVisibleRunEvent, { type: "approval.requested" }>,
-  ): Promise<void> {
-    if (!runId) {
+  function handleRunEvent(event: BrowserVisibleRunEvent): void {
+    if (event.type === "assistant.delta") {
+      liveAssistantRef.current += event.delta;
+      setLiveAssistant(liveAssistantRef.current);
       return;
     }
-    setApproving(event.approvalId);
+    if (event.type === "approval.requested") {
+      setPendingApproval(event);
+      return;
+    }
+    if (event.type !== "run.completed") {
+      return;
+    }
+
+    const response = liveAssistantRef.current.trim();
+    if (response) {
+      setMessages((current) => [
+        ...current,
+        {
+          id: createId("message"),
+          role: "assistant",
+          content: response,
+          contextIds: [],
+        },
+      ]);
+    }
+    liveAssistantRef.current = "";
+    setLiveAssistant("");
+    setStatus(event.status);
+    if (event.status === "failed") {
+      setError("模型没有完成这次回答，请稍后重试。");
+    }
+  }
+
+  async function approve(): Promise<void> {
+    if (!runId || !pendingApproval) {
+      return;
+    }
+    setApproving(true);
     setError(undefined);
     try {
-      await approveRun(runId, event.approvalId);
+      await approveRun(runId, pendingApproval.approvalId);
+      setPendingApproval(undefined);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "无法提交批准。");
     } finally {
-      setApproving(undefined);
+      setApproving(false);
     }
   }
 
-  function startNewTask(): void {
+  function startNewChat(): void {
     stopStream.current?.();
     setRequest("");
-    setSkillName("");
+    setMessages([]);
+    setLiveAssistant("");
+    liveAssistantRef.current = "";
     setRunId(undefined);
-    setEvents([]);
     setStatus("idle");
+    setError(undefined);
+    setPendingApproval(undefined);
+    setActiveContextId(undefined);
+  }
+
+  function addLinkContext(): void {
+    const url = safeHttpUrl(contextUrl);
+    if (!url) {
+      setError("请添加以 http:// 或 https:// 开头的链接。");
+      return;
+    }
+    const title = new URL(url).hostname;
+    const context: ContextItem = {
+      id: createId("context"),
+      kind: "link",
+      title,
+      detail: "网页链接",
+      value: url,
+    };
+    setContexts((current) => [...current, context]);
+    setContextUrl("");
+    setContextComposerOpen(false);
     setError(undefined);
   }
 
-  return (
-    <main className="app-frame">
-      <aside className="sidebar" aria-label="工作区导航">
-        <div className="brand-row">
-          <span className="brand-glyph" aria-hidden="true">
-            ⟡
-          </span>
-          <span>Codex</span>
-        </div>
+  function addFiles(files: FileList | null): void {
+    if (!files?.length) {
+      return;
+    }
+    const additions = Array.from(files).map((file) => ({
+      id: createId("context"),
+      kind: "file" as const,
+      title: file.name,
+      detail: `${formatFileSize(file.size)} · 本地文件`,
+      value:
+        "此处保留文件预览的位置。实际读取与权限控制会在后续的本地能力层接入。",
+    }));
+    setContexts((current) => [...current, ...additions]);
+  }
 
-        <button
-          type="button"
-          className="new-task-button"
-          onClick={startNewTask}
-        >
-          <span aria-hidden="true">＋</span>
-          新建任务
+  function openContext(contextId: string): void {
+    setActiveContextId(contextId);
+    setContextNote("");
+  }
+
+  function handleComposerKeyDown(
+    event: KeyboardEvent<HTMLTextAreaElement>,
+  ): void {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+    }
+  }
+
+  return (
+    <main className={activeContext ? "app-shell with-context" : "app-shell"}>
+      <aside className="left-rail" aria-label="Codex 导航">
+        <button type="button" className="native-entry">
+          <Mark />
+          <span>Codex</span>
+          <Chevron />
+        </button>
+
+        <button type="button" className="new-chat" onClick={startNewChat}>
+          <Plus />
+          <span>新建对话</span>
           <kbd>⌘ K</kbd>
         </button>
 
-        <nav className="workspace-nav" aria-label="任务列表">
-          <p className="nav-caption">工作区</p>
+        <section className="project-section" aria-labelledby="projects-heading">
+          <p id="projects-heading" className="rail-label">
+            项目
+          </p>
+          <button type="button" className="project-picker">
+            <span className="project-emblem">E</span>
+            <span>EWS-Codex</span>
+            <Chevron />
+          </button>
+          <nav className="conversation-list" aria-label="项目对话">
+            <button type="button" className="conversation-list-item active">
+              <span>Expert Workbench</span>
+              <span className="conversation-time">现在</span>
+            </button>
+            <button type="button" className="conversation-list-item">
+              <span>新的对话</span>
+            </button>
+          </nav>
+        </section>
+
+        <div className="rail-spacer" />
+        <div className="account-area">
+          {accountMenuOpen ? (
+            <div className="account-menu" role="menu" aria-label="账户菜单">
+              <button type="button" role="menuitem">
+                用量
+              </button>
+              <button type="button" role="menuitem">
+                设置
+              </button>
+              <button type="button" role="menuitem">
+                帮助与反馈
+              </button>
+              <hr />
+              <button type="button" role="menuitem">
+                退出登录
+              </button>
+            </div>
+          ) : null}
           <button
             type="button"
-            className="nav-item nav-item-active"
-            aria-current="page"
+            className="account-trigger"
+            aria-expanded={accountMenuOpen}
+            aria-haspopup="menu"
+            onClick={() => setAccountMenuOpen((open) => !open)}
           >
-            <span className="nav-dot nav-dot-active" aria-hidden="true" />
-            研究工作台
+            <span className="account-avatar" aria-hidden="true">
+              J
+            </span>
+            <span className="account-name">{ACCOUNT_NAME}</span>
+            <span className="account-tier">个人</span>
+            <More />
           </button>
-          <button type="button" className="nav-item">
-            <span className="nav-dot" aria-hidden="true" />
-            新的分析
-          </button>
-
-          <p className="nav-caption nav-caption-spaced">快捷入口</p>
-          <button type="button" className="nav-item">
-            <span aria-hidden="true">⌕</span>
-            搜索任务
-          </button>
-          <button type="button" className="nav-item">
-            <span aria-hidden="true">◷</span>
-            最近运行
-          </button>
-        </nav>
-
-        <div className="sidebar-footer">
-          <span className="connection-indicator" aria-hidden="true" />
-          <div>
-            <strong>本地 Gateway</strong>
-            <span>仅本机访问</span>
-          </div>
         </div>
       </aside>
 
-      <section className="conversation-pane" aria-labelledby="workspace-title">
-        <header className="conversation-header">
-          <div>
-            <p className="breadcrumb">本地工作区 / 专家运行</p>
-            <h1 id="workspace-title">研究工作台</h1>
+      <section className="chat-stage" aria-labelledby="chat-title">
+        <header className="stage-header">
+          <div className="title-group">
+            <span className="header-project">EWS-Codex</span>
+            <h1 id="chat-title">Expert Workbench</h1>
           </div>
-          <div className="header-status" aria-live="polite">
-            <span
-              className={`status-dot status-${status}`}
-              aria-hidden="true"
-            />
-            <span>{statusLabel(status)}</span>
-            {runId ? <span className="run-reference">运行 {runId}</span> : null}
+          <div className="header-actions">
+            <span className={`model-status status-${status}`}>
+              <span aria-hidden="true" />
+              {status === "running" ? "正在回答" : "HY3-Ioa"}
+            </span>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="更多操作"
+              title="更多操作"
+            >
+              <More />
+            </button>
           </div>
         </header>
 
-        <div className="conversation-scroll">
-          {ledgerEvents.length === 0 ? (
-            <section className="welcome-state" aria-label="开始新任务">
-              <span className="welcome-mark" aria-hidden="true">
-                ⟡
-              </span>
-              <h2>从一个清晰的问题开始</h2>
-              <p>
-                选择一个受控技能，描述你要完成的工作。运行过程与任何批准请求都会在这里出现。
-              </p>
-              <div className="suggestion-row" aria-label="示例任务">
-                <button
-                  type="button"
-                  onClick={() => setRequest("梳理这个问题的研究框架")}
-                >
-                  研究框架
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRequest("起草一份简短的决策备忘")}
-                >
-                  决策备忘
-                </button>
-              </div>
-            </section>
+        <div className="messages-scroll">
+          {messages.length === 0 && !liveAssistant ? (
+            <Welcome onSuggestion={setRequest} />
           ) : (
-            <ol className="event-ledger" aria-label="运行事件">
-              {ledgerEvents.map((event, index) => (
-                <EventRow
-                  key={`${event.type}-${event.occurredAt}-${index}`}
-                  event={event}
-                  approving={approving}
-                  onApprove={approve}
+            <div className="message-stack" aria-label="对话记录">
+              {messages.map((message) => (
+                <ChatMessageRow
+                  key={message.id}
+                  message={message}
+                  contexts={contexts}
+                  onOpenContext={openContext}
                 />
               ))}
-            </ol>
+              {liveAssistant ? (
+                <ChatMessageRow
+                  message={{
+                    id: "live-assistant",
+                    role: "assistant",
+                    content: liveAssistant,
+                    contextIds: [],
+                  }}
+                  contexts={contexts}
+                  onOpenContext={openContext}
+                  streaming
+                />
+              ) : null}
+              {pendingApproval ? (
+                <section className="approval-request" aria-label="需要批准">
+                  <div>
+                    <strong>需要批准</strong>
+                    <p>允许所请求的本地操作继续吗？</p>
+                  </div>
+                  <button type="button" onClick={() => void approve()}>
+                    {approving ? "正在批准" : "批准"}
+                  </button>
+                </section>
+              ) : null}
+            </div>
           )}
-
           {error ? (
-            <p className="error-message" role="alert">
+            <p className="chat-error" role="alert">
               {error}
             </p>
           ) : null}
         </div>
 
         <form className="composer" onSubmit={submit}>
-          <label className="sr-only" htmlFor="request">
-            任务说明
+          {contextComposerOpen ? (
+            <div className="context-composer" aria-label="添加上下文面板">
+              <label htmlFor="context-url">链接地址</label>
+              <div>
+                <input
+                  id="context-url"
+                  value={contextUrl}
+                  onChange={(event) => setContextUrl(event.target.value)}
+                  placeholder="https://…"
+                />
+                <button type="button" onClick={addLinkContext}>
+                  添加链接
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {contexts.length ? (
+            <div className="attached-contexts" aria-label="已添加上下文">
+              {contexts.map((context) => (
+                <button
+                  type="button"
+                  className="context-chip"
+                  key={context.id}
+                  onClick={() => openContext(context.id)}
+                >
+                  {context.kind === "link" ? <Link /> : <File />}
+                  {context.title}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <label className="sr-only" htmlFor="chat-request">
+            发送消息
           </label>
           <textarea
-            id="request"
+            id="chat-request"
             value={request}
             onChange={(event) => setRequest(event.target.value)}
-            placeholder="描述你希望 Codex 完成的工作…"
-            rows={3}
+            onKeyDown={handleComposerKeyDown}
+            placeholder="给 Codex 发送消息"
+            rows={1}
           />
-          <div className="composer-footer">
-            <div className="composer-options">
-              <label className="skill-picker" htmlFor="skill">
-                <span>技能</span>
-                <select
-                  id="skill"
-                  aria-label="工作技能"
-                  value={skillName}
-                  onChange={(event) => setSkillName(event.target.value)}
-                >
-                  <option value="">不使用技能</option>
-                  {skills.map((skill) => (
-                    <option
-                      key={skill.name}
-                      value={skill.name}
-                      disabled={!skill.enabled}
-                    >
-                      {skill.name}
-                    </option>
-                  ))}
-                </select>
+          <div className="composer-actions">
+            <div className="composer-tools">
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="添加上下文"
+                title="添加上下文"
+                onClick={() => setContextComposerOpen((open) => !open)}
+              >
+                <Plus />
+              </button>
+              <label className="icon-button file-picker" title="添加文件">
+                <File />
+                <span className="sr-only">添加文件</span>
+                <input
+                  type="file"
+                  multiple
+                  onChange={(event) => addFiles(event.target.files)}
+                />
               </label>
-              <span className="local-badge">本地运行</span>
+              <span className="local-notice">
+                本机 Gateway · 密钥不离开本机
+              </span>
             </div>
             <button
               type="submit"
-              className="send-button"
+              className="send-control"
+              aria-label="发送"
               disabled={!request.trim() || status === "running"}
             >
-              {status === "running" ? "运行中" : "开始运行"}
-              <span aria-hidden="true">↑</span>
+              <ArrowUp />
             </button>
           </div>
-          {skillName ? (
-            <p className="skill-description">
-              {skills.find((skill) => skill.name === skillName)?.description}
-            </p>
-          ) : null}
         </form>
       </section>
 
-      <aside className="materials-pane" aria-label="资料">
-        <header className="materials-header">
-          <div>
-            <p className="breadcrumb">运行上下文</p>
-            <h2>{documentTitle || "未命名资料"}</h2>
-          </div>
-          <span className="draft-state">暂存</span>
-        </header>
-
-        <div className="material-tabs" aria-label="资料类型">
-          <span className="material-tab material-tab-active">
-            文档 <span>1</span>
-          </span>
-          <span className="material-tab">
-            链接 <span>{previewLink ? 1 : 0}</span>
-          </span>
-        </div>
-
-        <section className="document-editor" aria-label="文档编辑器">
-          <label htmlFor="document-title">文档标题</label>
-          <input
-            id="document-title"
-            value={documentTitle}
-            onChange={(event) => setDocumentTitle(event.target.value)}
-          />
-          <label htmlFor="document-body">文档草稿</label>
-          <textarea
-            id="document-body"
-            value={documentBody}
-            onChange={(event) => setDocumentBody(event.target.value)}
-            rows={11}
-          />
-          <p className="autosave-note">
-            <span className="autosave-dot" aria-hidden="true" />
-            当前页面暂存，刷新后不会保留
-          </p>
-        </section>
-
-        <section className="reference-section" aria-label="链接预览区域">
-          <div className="reference-heading-row">
-            <h3>参考链接</h3>
-            <span>{previewLink ? "1 个链接" : "尚未添加"}</span>
-          </div>
-          <label className="sr-only" htmlFor="reference-link">
-            参考链接
-          </label>
-          <input
-            id="reference-link"
-            type="url"
-            value={referenceLink}
-            onChange={(event) => setReferenceLink(event.target.value)}
-            placeholder="粘贴 https:// 链接"
-          />
-          {previewLink ? (
-            <a
-              className="link-preview"
-              href={previewLink}
-              aria-label="预览链接"
-              target="_blank"
-              rel="noreferrer"
+      {activeContext ? (
+        <aside className="context-drawer" aria-label="上下文预览">
+          <header className="drawer-header">
+            <div>
+              <p>对话上下文</p>
+              <h2>{activeContext.title}</h2>
+            </div>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="关闭上下文预览"
+              onClick={() => setActiveContextId(undefined)}
             >
-              <span className="link-preview-icon" aria-hidden="true">
-                ↗
-              </span>
-              <span>
-                <strong>预览链接</strong>
-                <small>{previewLink}</small>
-              </span>
-            </a>
+              <Close />
+            </button>
+          </header>
+          <div className="context-type-line">
+            {activeContext.kind === "link" ? <Link /> : <File />}
+            <span>{activeContext.detail}</span>
+          </div>
+          {activeContext.kind === "link" ? (
+            <section className="link-inspector">
+              <span className="link-domain">{activeContext.title}</span>
+              <p>{activeContext.value}</p>
+              <a href={activeContext.value} target="_blank" rel="noreferrer">
+                在浏览器中打开 <ArrowUp />
+              </a>
+            </section>
           ) : (
-            <p className="empty-reference">添加公开链接以便在此处快速预览。</p>
+            <section className="file-inspector">
+              <File />
+              <p>{activeContext.value}</p>
+            </section>
           )}
-        </section>
-      </aside>
+          <section className="context-notes">
+            <label htmlFor="context-notes">工作笔记</label>
+            <textarea
+              id="context-notes"
+              value={contextNote}
+              onChange={(event) => setContextNote(event.target.value)}
+              placeholder="在这里记录对该上下文的判断…"
+              rows={12}
+            />
+            <p>仅当前页面暂存</p>
+          </section>
+        </aside>
+      ) : null}
     </main>
   );
 }
 
-function coalesceAssistantDeltas(
-  events: readonly BrowserVisibleRunEvent[],
-): BrowserVisibleRunEvent[] {
-  return events.reduce<BrowserVisibleRunEvent[]>((coalesced, event) => {
-    const previous = coalesced.at(-1);
-    if (
-      previous?.type === "assistant.delta" &&
-      event.type === "assistant.delta"
-    ) {
-      previous.delta += event.delta;
-      return coalesced;
-    }
-    coalesced.push({ ...event });
-    return coalesced;
-  }, []);
-}
-
-function EventRow({
-  event,
-  approving,
-  onApprove,
-}: {
-  event: BrowserVisibleRunEvent;
-  approving: string | undefined;
-  onApprove: (
-    event: Extract<BrowserVisibleRunEvent, { type: "approval.requested" }>,
-  ) => Promise<void>;
-}) {
-  const time = new Date(event.occurredAt).toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-
-  if (event.type === "assistant.delta") {
-    return (
-      <li className="assistant-message">
-        <span className="message-avatar" aria-hidden="true">
-          ⟡
-        </span>
-        <div>
-          <div className="message-meta">
-            <strong>Codex</strong>
-            <time>{time}</time>
-          </div>
-          <p>{event.delta}</p>
-        </div>
-      </li>
-    );
-  }
-
-  if (event.type === "approval.requested") {
-    return (
-      <li className="approval-card">
-        <div>
-          <p className="event-kicker">需要批准</p>
-          <p>允许所请求的本地操作继续吗？</p>
-        </div>
+function Welcome({ onSuggestion }: { onSuggestion: (value: string) => void }) {
+  return (
+    <section className="welcome" aria-label="开始对话">
+      <Mark />
+      <h2>今天想完成什么？</h2>
+      <p>模型已通过本机 Gateway 连接。把任务、文件或链接放进这段对话。</p>
+      <div className="suggestion-grid">
         <button
           type="button"
-          onClick={() => void onApprove(event)}
-          disabled={approving === event.approvalId}
+          onClick={() => onSuggestion("帮我梳理一个项目计划")}
         >
-          {approving === event.approvalId ? "正在批准" : "批准"}
+          <span>规划工作</span>
+          <small>梳理目标、风险和下一步</small>
         </button>
-      </li>
-    );
-  }
+        <button
+          type="button"
+          onClick={() => onSuggestion("为这份材料写一页摘要")}
+        >
+          <span>总结材料</span>
+          <small>提炼重点与待确认事项</small>
+        </button>
+        <button
+          type="button"
+          onClick={() => onSuggestion("给我一个可执行的分析框架")}
+        >
+          <span>开始分析</span>
+          <small>从清晰的问题开始</small>
+        </button>
+      </div>
+    </section>
+  );
+}
 
-  if (event.type === "run.completed") {
-    return (
-      <li className="system-message">
-        <time>{time}</time>
-        <span>运行{completionLabel(event.status)}。</span>
-      </li>
-    );
-  }
-
+function ChatMessageRow({
+  message,
+  contexts,
+  onOpenContext,
+  streaming = false,
+}: {
+  message: ChatMessage;
+  contexts: ContextItem[];
+  onOpenContext: (contextId: string) => void;
+  streaming?: boolean;
+}) {
+  const attached = message.contextIds
+    .map((id) => contexts.find((context) => context.id === id))
+    .filter((context): context is ContextItem => Boolean(context));
   return (
-    <li className="system-message">
-      <time>{time}</time>
-      <span>已建立本地运行。</span>
-    </li>
+    <article className={`chat-message ${message.role}`}>
+      {message.role === "assistant" ? <Mark /> : null}
+      <div className="message-body">
+        {message.role === "assistant" ? (
+          <p className="assistant-name">
+            Codex{" "}
+            {streaming ? (
+              <span className="typing-dot" aria-label="正在回答" />
+            ) : null}
+          </p>
+        ) : null}
+        <p>{message.content}</p>
+        {attached.length ? (
+          <div className="message-contexts" aria-label="消息上下文">
+            {attached.map((context) => (
+              <button
+                type="button"
+                key={context.id}
+                onClick={() => onOpenContext(context.id)}
+              >
+                {context.kind === "link" ? <Link /> : <File />}
+                <span>{context.title}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </article>
   );
 }
 
 function safeHttpUrl(value: string): string | undefined {
   try {
-    const parsed = new URL(value);
-    return parsed.protocol === "https:" || parsed.protocol === "http:"
-      ? parsed.toString()
+    const url = new URL(value.trim());
+    return url.protocol === "https:" || url.protocol === "http:"
+      ? url.href
       : undefined;
   } catch {
     return undefined;
   }
 }
 
-function completionLabel(
-  status: Extract<RunStatus, "completed" | "failed" | "cancelled">,
-): string {
-  return {
-    completed: "已完成",
-    failed: "失败",
-    cancelled: "已取消",
-  }[status];
+function formatFileSize(size: number): string {
+  if (size < 1_024) {
+    return `${size} B`;
+  }
+  if (size < 1_024 * 1_024) {
+    return `${Math.round(size / 1_024)} KB`;
+  }
+  return `${Math.round(size / (1_024 * 1_024))} MB`;
 }
 
-function statusLabel(status: RunStatus): string {
-  return {
-    idle: "准备就绪",
-    running: "正在运行",
-    completed: "已完成",
-    failed: "运行失败",
-    cancelled: "已取消",
-  }[status];
+function Mark() {
+  return (
+    <span className="mark" aria-hidden="true">
+      ✦
+    </span>
+  );
+}
+
+function Plus() {
+  return <span aria-hidden="true">＋</span>;
+}
+
+function Chevron() {
+  return (
+    <span className="chevron" aria-hidden="true">
+      ⌄
+    </span>
+  );
+}
+
+function More() {
+  return (
+    <span className="more" aria-hidden="true">
+      •••
+    </span>
+  );
+}
+
+function Link() {
+  return (
+    <span className="small-icon" aria-hidden="true">
+      ↗
+    </span>
+  );
+}
+
+function File() {
+  return (
+    <span className="small-icon" aria-hidden="true">
+      ▱
+    </span>
+  );
+}
+
+function Close() {
+  return <span aria-hidden="true">×</span>;
+}
+
+function ArrowUp() {
+  return <span aria-hidden="true">↑</span>;
 }

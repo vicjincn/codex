@@ -46,12 +46,18 @@ createServer(async (request, response) => {
       occurredAt: "2026-08-06T04:30:00.000Z",
     });
     send({
-      type: "approval.requested",
+      type: "assistant.delta",
       runId,
       occurredAt: "2026-08-06T04:30:01.000Z",
-      approvalId,
-      message: "Allow the requested local action to continue?",
+      delta: "已收到你的请求。",
     });
+    send({
+      type: "run.completed",
+      runId,
+      occurredAt: "2026-08-06T04:30:02.000Z",
+      status: "completed",
+    });
+    stream.end();
     return;
   }
 
@@ -64,19 +70,6 @@ createServer(async (request, response) => {
     }
     response.writeHead(204);
     response.end();
-    send({
-      type: "assistant.delta",
-      runId,
-      occurredAt: "2026-08-06T04:30:02.000Z",
-      delta: "已完成获批准的操作。",
-    });
-    send({
-      type: "run.completed",
-      runId,
-      occurredAt: "2026-08-06T04:30:03.000Z",
-      status: "completed",
-    });
-    stream?.end();
     return;
   }
 

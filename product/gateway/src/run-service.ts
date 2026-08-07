@@ -17,6 +17,11 @@ export type CodexTransport = {
   ): void;
 };
 
+export type ConversationMessage = {
+  role: "assistant" | "user";
+  content: string;
+};
+
 type RunServiceOptions = {
   createRunId?: () => string;
   createApprovalId?: () => string;
@@ -24,9 +29,10 @@ type RunServiceOptions = {
   skillCatalog?: SkillCatalog;
 };
 
-type StartRunInput = {
+export type StartRunInput = {
   request: string;
   skillName?: string;
+  history?: readonly ConversationMessage[];
 };
 
 type SkillCatalog = {
@@ -34,8 +40,19 @@ type SkillCatalog = {
   resolve(name: string): Promise<ResolvedSkill>;
 };
 
-type PublicRun = {
+export type PublicRun = {
   runId: string;
+};
+
+export type BrowserRunService = {
+  createRun(input: StartRunInput): Promise<PublicRun>;
+  eventsFor(runId: string): readonly BrowserVisibleRunEvent[];
+  listSkills(): Promise<BrowserSkill[]>;
+  subscribe(
+    runId: string,
+    listener: (event: BrowserVisibleRunEvent) => void,
+  ): () => void;
+  approve(runId: string, approvalId: string): Promise<void>;
 };
 
 type PendingApproval = {
@@ -52,7 +69,7 @@ type ManagedRun = {
   terminal: boolean;
 };
 
-export class RunService {
+export class RunService implements BrowserRunService {
   private readonly createRunId: () => string;
   private readonly createApprovalId: () => string;
   private readonly now: () => string;

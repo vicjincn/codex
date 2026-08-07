@@ -5,11 +5,15 @@ import {
   type ServerResponse,
 } from "node:http";
 
-import { RunService } from "./run-service.js";
+import type {
+  BrowserRunService,
+  ConversationMessage,
+  StartRunInput,
+} from "./run-service.js";
 
 const MAX_BODY_BYTES = 64 * 1024;
 
-export function createHttpServer(service: RunService): Server {
+export function createHttpServer(service: BrowserRunService): Server {
   return createServer(async (request, response) => {
     try {
       await handleRequest(service, request, response);
@@ -20,7 +24,7 @@ export function createHttpServer(service: RunService): Server {
 }
 
 async function handleRequest(
-  service: RunService,
+  service: BrowserRunService,
   request: IncomingMessage,
   response: ServerResponse,
 ): Promise<void> {
@@ -66,7 +70,7 @@ async function handleRequest(
 function streamEvents(
   request: IncomingMessage,
   response: ServerResponse,
-  service: RunService,
+  service: BrowserRunService,
   runId: string,
 ): void {
   response.writeHead(200, {
@@ -106,29 +110,53 @@ async function readJson(request: IncomingMessage): Promise<unknown> {
   return JSON.parse(body);
 }
 
-function parseCreateRunBody(value: unknown): {
-  request: string;
-  skillName?: string;
-} {
+function parseCreateRunBody(value: unknown): StartRunInput {
   if (
     !isRecord(value) ||
-    Object.keys(value).some((key) => key !== "request" && key !== "skillName")
+    Object.keys(value).some(
+      (key) => key !== "request" && key !== "skillName" && key !== "history",
+    )
   ) {
     throw new Error("Invalid create-run body");
   }
   if (typeof value.request !== "string") {
     throw new Error("Invalid request text");
   }
-  if (value.skillName === undefined) {
-    return { request: value.request };
-  }
-  if (
-    typeof value.skillName !== "string" ||
-    !/^[a-z0-9-]+$/u.test(value.skillName)
-  ) {
+  if (value.skillName !== undefined && !isSkillName(value.skillName)) {
     throw new Error("Invalid Skill name");
   }
-  return { request: value.request, skillName: value.skillName };
+  const history = parseConversationHistory(value.history);
+  return {
+    request: value.request,
+    ...(value.skillName === undefined ? {} : { skillName: value.skillName }),
+    ...(history === undefined ? {} : { history }),
+  };
+}
+
+function parseConversationHistory(
+  value: unknown,
+): ConversationMessage[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(value)) {
+    throw new Error("Invalid conversation history");
+  }
+  return value.map((entry) => {
+    if (
+      !isRecord(entry) ||
+      Object.keys(entry).some((key) => key !== "role" && key !== "content") ||
+      (entry.role !== "assistant" && entry.role !== "user") ||
+      typeof entry.content !== "string"
+    ) {
+      throw new Error("Invalid conversation message");
+    }
+    return { role: entry.role, content: entry.content };
+  });
+}
+
+function isSkillName(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9-]+$/u.test(value);
 }
 
 function parseApprovalBody(value: unknown): string {

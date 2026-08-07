@@ -1,6 +1,9 @@
 type StartRunRequest = {
   request: string;
-  skillName?: string;
+  history?: Array<{
+    role: "assistant" | "user";
+    content: string;
+  }>;
 };
 
 type StartRunResponse = {
