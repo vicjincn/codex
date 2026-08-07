@@ -293,7 +293,9 @@ kbd {
   background: oklch(99% 0.002 95);
   display: flex;
   flex-direction: column;
+  min-height: 0;
   min-width: 0;
+  overflow: hidden;
 }
 
 .stage-header {

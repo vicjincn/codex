@@ -2,6 +2,11 @@ import { createServer } from "node:http";
 
 const runId = "run_01J0E2E";
 const approvalId = "approval_01J0E2E";
+const longReply = Array.from(
+  { length: 80 },
+  (_unused, index) =>
+    `第 ${index + 1} 段：这是用于验证长对话滚动行为的回复内容。`,
+).join("\n\n");
 let stream;
 
 const send = (event) =>
@@ -49,7 +54,7 @@ createServer(async (request, response) => {
       type: "assistant.delta",
       runId,
       occurredAt: "2026-08-06T04:30:01.000Z",
-      delta: "已收到你的请求。",
+      delta: longReply,
     });
     send({
       type: "run.completed",

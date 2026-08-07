@@ -28,8 +28,11 @@ test("streams a model reply through the local Gateway shell", async ({
   await page.getByLabel("发送消息").fill("继续这个分析。");
   await page.getByRole("button", { name: "发送" }).click();
 
-  await expect(
-    page.getByText("已收到你的请求。", { exact: true }),
-  ).toBeVisible();
+  await expect(page.getByText("第 80 段：", { exact: false })).toBeVisible();
+  const composer = await page.locator(".composer").boundingBox();
+  expect(composer).not.toBeNull();
+  expect(composer!.y + composer!.height).toBeLessThanOrEqual(
+    page.viewportSize()!.height,
+  );
   await expect(page.locator("body")).not.toContainText("thread_private");
 });
