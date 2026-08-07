@@ -110,6 +110,47 @@ test("completes when the upstream closes immediately after its final done marker
   }
 });
 
+test("preserves a tool name when later streaming deltas use an empty name", async () => {
+  const bridge = createResponsesBridge({
+    baseUrl: "https://models.example/v2",
+    apiKey: "provider-secret",
+    model: "hy3",
+    fetchFn: async () =>
+      sseResponse([
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"shell","arguments":"{\\"command\\":\\"pwd"}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"","arguments":"\\"}"}}]}}]}\n\n',
+        "data: [DONE]\n\n",
+      ]),
+  });
+  const baseUrl = await listen(bridge);
+
+  try {
+    const response = await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        input: [
+          {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "请回答" }],
+          },
+        ],
+      }),
+    });
+
+    assert.equal(response.status, 200);
+    const stream = await response.text();
+    assert.match(stream, /"name":"shell"/u);
+    assert.match(stream, /"type":"response\.completed"/u);
+    assert.doesNotMatch(stream, /"type":"response\.failed"/u);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      bridge.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
 function sseResponse(chunks: string[]): Response {
   const encoder = new TextEncoder();
   return new Response(

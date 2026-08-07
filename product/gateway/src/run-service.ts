@@ -393,7 +393,7 @@ export class RunService implements BrowserRunService {
         listener(validated);
       }
     } catch {
-      if (!run.terminal) {
+      if (!run.terminal && event.type !== "assistant.delta") {
         this.complete(runId, "failed");
       }
     }

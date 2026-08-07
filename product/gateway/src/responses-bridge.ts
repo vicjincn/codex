@@ -238,8 +238,8 @@ function projectRecord(
         arguments: "",
       };
       toolCalls.set(call.index, {
-        id: call.id ?? current.id,
-        name: call.name ?? current.name,
+        id: call.id || current.id,
+        name: call.name || current.name,
         arguments: `${current.arguments}${call.arguments ?? ""}`,
       });
     }

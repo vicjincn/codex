@@ -180,6 +180,48 @@ test("projects streaming events and resolves an approval without leaking app-ser
   );
 });
 
+test("drops unsafe assistant deltas without failing the active turn", async () => {
+  const transport = new FakeTransport();
+  const service = new RunService(transport, {
+    createRunId: () => "run_01J0EMPTY",
+    now: () => "2026-08-07T09:45:00.000Z",
+  });
+  const { runId } = await service.createRun({ request: "整理项目计划" });
+
+  transport.emitNotification("item/agentMessage/delta", {
+    threadId: "thread_private",
+    delta: "/initial-foundation",
+  });
+  transport.emitNotification("item/agentMessage/delta", {
+    threadId: "thread_private",
+    delta: "计划已整理。",
+  });
+  transport.emitNotification("turn/completed", {
+    threadId: "thread_private",
+    turn: { status: "completed" },
+  });
+
+  assert.deepEqual(service.eventsFor(runId), [
+    {
+      type: "run.started",
+      runId: "run_01J0EMPTY",
+      occurredAt: "2026-08-07T09:45:00.000Z",
+    },
+    {
+      type: "assistant.delta",
+      runId: "run_01J0EMPTY",
+      occurredAt: "2026-08-07T09:45:00.000Z",
+      delta: "计划已整理。",
+    },
+    {
+      type: "run.completed",
+      runId: "run_01J0EMPTY",
+      occurredAt: "2026-08-07T09:45:00.000Z",
+      status: "completed",
+    },
+  ]);
+});
+
 test("starts an allowlisted Skill with a fixed path and explicit invocation inputs", async () => {
   const transport = new FakeTransport();
   const service = new RunService(transport, {
