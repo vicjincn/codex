@@ -157,7 +157,7 @@ async function projectUpstream(
   }
 
   if (pending) {
-    projectRecord(pending, response, toolCalls, (delta) => {
+    completed ||= projectRecord(pending, response, toolCalls, (delta) => {
       if (!messageStarted) {
         messageStarted = true;
         writeEvent(response, assistantMessageAddedEvent(messageId));

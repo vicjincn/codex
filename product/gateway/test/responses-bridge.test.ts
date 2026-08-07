@@ -71,6 +71,45 @@ test("translates a Codex Responses stream to an external chat completion without
   }
 });
 
+test("completes when the upstream closes immediately after its final done marker", async () => {
+  const bridge = createResponsesBridge({
+    baseUrl: "https://models.example/v2",
+    apiKey: "provider-secret",
+    model: "hy3",
+    fetchFn: async () =>
+      sseResponse([
+        'data: {"choices":[{"delta":{"content":"完成"}}]}\n\n',
+        "data: [DONE]",
+      ]),
+  });
+  const baseUrl = await listen(bridge);
+
+  try {
+    const response = await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        input: [
+          {
+            type: "message",
+            role: "user",
+            content: [{ type: "input_text", text: "请回答" }],
+          },
+        ],
+      }),
+    });
+
+    assert.equal(response.status, 200);
+    const stream = await response.text();
+    assert.match(stream, /"type":"response\.completed"/u);
+    assert.doesNotMatch(stream, /"type":"response\.failed"/u);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      bridge.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
 function sseResponse(chunks: string[]): Response {
   const encoder = new TextEncoder();
   return new Response(
