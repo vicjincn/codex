@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "pnpm --filter @ews/contracts build && tsc -p tsconfig.json",
-    "typecheck": "pnpm --filter @ews/contracts typecheck && tsc --noEmit -p tsconfig.json",
-    "test": "pnpm run build && node --test dist/test/*.test.js",
+    "build": "pnpm --filter @ews/contracts build && tsc -p tsconfig.runtime.json",
+    "typecheck": "pnpm --filter @ews/contracts typecheck && tsc --noEmit -p tsconfig.runtime.json",
+    "test": "pnpm run build && tsc -p tsconfig.json && node --test dist/test/*.test.js",
     "start": "pnpm run build && node dist/src/main.js"
   },
   "dependencies": {

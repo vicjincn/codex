@@ -4,6 +4,8 @@ import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CodexProcess } from "./codex-process.js";
+import { chatProviderProfileFor } from "./chat-provider-profile.js";
+import { createDokiSecretVerifier } from "./doki-auth.js";
 import { createHttpServer } from "./http-server.js";
 import { createResponsesBridge } from "./responses-bridge.js";
 import { RunService, type BrowserRunService } from "./run-service.js";
@@ -24,13 +26,19 @@ if (!Number.isInteger(port) || port < 0 || port > 65_535) {
 
 void startGateway();
 
-function chatConfigurationFrom(
-  environment: NodeJS.ProcessEnv,
-): { baseUrl: string; apiKey: string; model: string } | undefined {
+function chatConfigurationFrom(environment: NodeJS.ProcessEnv):
+  | {
+      baseUrl: string;
+      apiKey: string;
+      model: string;
+      profile: ReturnType<typeof chatProviderProfileFor>;
+    }
+  | undefined {
   const baseUrl = environment.EWS_CHAT_COMPLETIONS_BASE_URL;
   const apiKey = environment.EWS_CHAT_COMPLETIONS_API_KEY;
   const model = environment.EWS_CHAT_COMPLETIONS_MODEL;
-  if (!baseUrl && !apiKey && !model) {
+  const profileName = environment.EWS_CHAT_COMPLETIONS_PROFILE;
+  if (!baseUrl && !apiKey && !model && !profileName) {
     return undefined;
   }
   if (!baseUrl || !apiKey || !model) {
@@ -38,14 +46,27 @@ function chatConfigurationFrom(
       "EWS_CHAT_COMPLETIONS_BASE_URL, EWS_CHAT_COMPLETIONS_API_KEY, and EWS_CHAT_COMPLETIONS_MODEL must be set together",
     );
   }
-  return { baseUrl, apiKey, model };
+  return {
+    baseUrl,
+    apiKey,
+    model,
+    profile: chatProviderProfileFor(profileName),
+  };
 }
 
 async function startGateway(): Promise<void> {
   const chatConfiguration = chatConfigurationFrom(process.env);
   const bridgeToken = chatConfiguration ? randomUUID() : undefined;
   const bridge = chatConfiguration
-    ? createResponsesBridge({ ...chatConfiguration, accessToken: bridgeToken })
+    ? createResponsesBridge({
+        ...chatConfiguration,
+        accessToken: bridgeToken,
+        onDiagnostic: (diagnostic) => {
+          console.info(
+            `Chat Completions bridge diagnostic: ${JSON.stringify(diagnostic)}`,
+          );
+        },
+      })
     : undefined;
   const bridgeBaseUrl = bridge ? await listen(bridge) : undefined;
   const { service, closeTransport } = codexRunService(
@@ -58,7 +79,9 @@ async function startGateway(): Promise<void> {
         }
       : undefined,
   );
-  const server = createHttpServer(service);
+  const server = createHttpServer(service, {
+    verifyDokiSecret: createDokiSecretVerifier(),
+  });
   server.listen(port, "127.0.0.1");
 
   const close = (): void => {

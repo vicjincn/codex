@@ -6,12 +6,40 @@ import {
   type ServerResponse,
 } from "node:http";
 
-const MAX_REQUEST_BYTES = 512 * 1024;
+import { chatCompletionDeltaForRecord } from "./chat-completion-stream.js";
+import {
+  chatProviderProfileFor,
+  type ChatProviderProfile,
+} from "./chat-provider-profile.js";
+import {
+  chatMessagesForResponsesRequest,
+  chatToolsForResponsesRequest,
+} from "./responses-request.js";
 
-type ResponsesBridgeOptions = {
+const MAX_REQUEST_BYTES = 512 * 1024;
+const MAX_UPSTREAM_STREAM_BYTES = 2 * 1024 * 1024;
+const MAX_TOOL_CALLS = 128;
+const MAX_TOOL_CALL_ARGUMENT_BYTES = 64 * 1024;
+const MAX_RESPONSE_TEXT_BYTES = 64 * 1024;
+
+export type BridgeDiagnostic =
+  | {
+      type: "response.completed";
+      profile: ChatProviderProfile["name"];
+      completion: "done-marker" | "finish-reason";
+    }
+  | {
+      type: "response.failed";
+      profile: ChatProviderProfile["name"];
+      reason: "invalid-provider-stream" | "provider-unavailable";
+    };
+
+export type ResponsesBridgeOptions = {
   baseUrl: string;
   apiKey: string;
   model: string;
+  profile?: ChatProviderProfile;
+  onDiagnostic?: (diagnostic: BridgeDiagnostic) => void;
   accessToken?: string;
   createResponseId?: () => string;
   fetchFn?: typeof fetch;
@@ -21,16 +49,6 @@ type ChatToolCall = {
   id: string;
   name: string;
   arguments: string;
-};
-
-type ChatDelta = {
-  content?: string;
-  toolCalls?: Array<{
-    index: number;
-    id?: string;
-    name?: string;
-    arguments?: string;
-  }>;
 };
 
 /**
@@ -43,6 +61,7 @@ export function createResponsesBridge(options: ResponsesBridgeOptions): Server {
   const endpoint = endpointFor(options.baseUrl);
   const createResponseId =
     options.createResponseId ?? (() => `resp_${randomUUID()}`);
+  const profile = options.profile ?? chatProviderProfileFor();
 
   return createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
@@ -60,13 +79,13 @@ export function createResponsesBridge(options: ResponsesBridgeOptions): Server {
 
     try {
       const body = await readJson(request);
-      const messages = messagesFor(body);
+      const messages = chatMessagesForResponsesRequest(body);
       const responseId = createResponseId();
-      const tools = toolsFor(body);
+      const tools = chatToolsForResponsesRequest(body);
       const upstreamBody = {
         model: options.model,
         messages,
-        ...(tools.length ? { tools } : {}),
+        ...(profile.supportsTools && tools.length ? { tools } : {}),
         stream: true,
       };
 
@@ -93,7 +112,17 @@ export function createResponsesBridge(options: ResponsesBridgeOptions): Server {
         throw new Error("The configured model provider did not open a stream");
       }
 
-      await projectUpstream(upstream.body, response, responseId);
+      const completion = await projectUpstream(
+        upstream.body,
+        response,
+        responseId,
+        profile,
+      );
+      reportDiagnostic(options.onDiagnostic, {
+        type: "response.completed",
+        profile: profile.name,
+        completion,
+      });
     } catch (error) {
       if (!response.headersSent) {
         sendJson(response, 400, {
@@ -101,6 +130,16 @@ export function createResponsesBridge(options: ResponsesBridgeOptions): Server {
         });
         return;
       }
+      reportDiagnostic(options.onDiagnostic, {
+        type: "response.failed",
+        profile: profile.name,
+        reason:
+          error instanceof Error &&
+          error.message ===
+            "The configured model provider did not open a stream"
+            ? "provider-unavailable"
+            : "invalid-provider-stream",
+      });
       writeEvent(response, {
         type: "response.failed",
         response: {
@@ -122,31 +161,51 @@ async function projectUpstream(
   stream: ReadableStream<Uint8Array>,
   response: ServerResponse,
   responseId: string,
-): Promise<void> {
+  profile: ChatProviderProfile,
+): Promise<"done-marker" | "finish-reason"> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
   const toolCalls = new Map<number, ChatToolCall>();
   let pending = "";
   let text = "";
+  let upstreamBytes = 0;
   const messageId = `msg_${randomUUID()}`;
   let messageStarted = false;
-  let completed = false;
+  let completion: "done-marker" | "finish-reason" | undefined;
+  const appendText = (delta: string): void => {
+    if (
+      Buffer.byteLength(text) + Buffer.byteLength(delta) >
+      MAX_RESPONSE_TEXT_BYTES
+    ) {
+      throw new Error("The configured model provider returned too much text");
+    }
+    if (!messageStarted) {
+      messageStarted = true;
+      writeEvent(response, assistantMessageAddedEvent(messageId));
+    }
+    text += delta;
+  };
 
-  while (!completed) {
+  while (!completion) {
     const next = await reader.read();
+    upstreamBytes += next.value?.byteLength ?? 0;
+    if (upstreamBytes > MAX_UPSTREAM_STREAM_BYTES) {
+      throw new Error(
+        "The configured model provider returned too much stream data",
+      );
+    }
     pending += decoder.decode(next.value, { stream: !next.done });
     const records = pending.split(/\r?\n\r?\n/u);
     pending = records.pop() ?? "";
     for (const record of records) {
-      const done = projectRecord(record, response, toolCalls, (delta) => {
-        if (!messageStarted) {
-          messageStarted = true;
-          writeEvent(response, assistantMessageAddedEvent(messageId));
-        }
-        text += delta;
-      });
-      if (done) {
-        completed = true;
+      const recordCompletion = projectRecord(
+        record,
+        response,
+        toolCalls,
+        appendText,
+      );
+      if (recordCompletion) {
+        completion = recordCompletion;
         await reader.cancel();
         break;
       }
@@ -157,15 +216,9 @@ async function projectUpstream(
   }
 
   if (pending) {
-    completed ||= projectRecord(pending, response, toolCalls, (delta) => {
-      if (!messageStarted) {
-        messageStarted = true;
-        writeEvent(response, assistantMessageAddedEvent(messageId));
-      }
-      text += delta;
-    });
+    completion ??= projectRecord(pending, response, toolCalls, appendText);
   }
-  if (!completed) {
+  if (!completion) {
     throw new Error(
       "The configured model provider closed its stream unexpectedly",
     );
@@ -174,10 +227,39 @@ async function projectUpstream(
   if (text) {
     writeEvent(response, assistantMessageEvent(messageId, text));
   }
+  if (!profile.supportsTools && toolCalls.size > 0) {
+    throw new Error(
+      "The configured model provider does not support tool calls",
+    );
+  }
+  if (!profile.supportsParallelToolCalls && toolCalls.size > 1) {
+    throw new Error(
+      "The configured model provider does not support parallel tool calls",
+    );
+  }
+  if (toolCalls.size > MAX_TOOL_CALLS) {
+    throw new Error(
+      "The configured model provider returned too many tool calls",
+    );
+  }
   for (const toolCall of toolCalls.values()) {
     if (!toolCall.id || !toolCall.name) {
       throw new Error(
         "The configured model provider returned an incomplete tool call",
+      );
+    }
+    if (Buffer.byteLength(toolCall.arguments) > MAX_TOOL_CALL_ARGUMENT_BYTES) {
+      throw new Error(
+        "The configured model provider returned oversized tool call arguments",
+      );
+    }
+    try {
+      if (!isRecord(JSON.parse(toolCall.arguments))) {
+        throw new Error("Tool call arguments must be an object");
+      }
+    } catch {
+      throw new Error(
+        "The configured model provider returned invalid tool call arguments",
       );
     }
     writeEvent(response, {
@@ -204,6 +286,7 @@ async function projectUpstream(
       },
     },
   });
+  return completion;
 }
 
 function projectRecord(
@@ -211,211 +294,31 @@ function projectRecord(
   response: ServerResponse,
   toolCalls: Map<number, ChatToolCall>,
   onText: (delta: string) => void,
-): boolean {
-  for (const line of record.split(/\r?\n/u)) {
-    if (!line.startsWith("data:")) {
-      continue;
-    }
-    const payload = line.slice("data:".length).trim();
-    if (payload === "[DONE]") {
-      return true;
-    }
-    const delta = deltaFor(payload);
-    if (!delta) {
-      continue;
-    }
-    if (delta.content) {
-      onText(delta.content);
-      writeEvent(response, {
-        type: "response.output_text.delta",
-        delta: delta.content,
-      });
-    }
-    for (const call of delta.toolCalls ?? []) {
-      const current = toolCalls.get(call.index) ?? {
-        id: "",
-        name: "",
-        arguments: "",
-      };
-      toolCalls.set(call.index, {
-        id: call.id || current.id,
-        name: call.name || current.name,
-        arguments: `${current.arguments}${call.arguments ?? ""}`,
-      });
-    }
-  }
-  return false;
-}
-
-function deltaFor(payload: string): ChatDelta | undefined {
-  try {
-    const value: unknown = JSON.parse(payload);
-    if (!isRecord(value) || !Array.isArray(value.choices)) {
-      return undefined;
-    }
-    const choice = value.choices[0];
-    if (!isRecord(choice) || !isRecord(choice.delta)) {
-      return undefined;
-    }
-    const toolCalls = Array.isArray(choice.delta.tool_calls)
-      ? choice.delta.tool_calls
-          .map(chatToolCallDelta)
-          .filter(
-            (call): call is NonNullable<ReturnType<typeof chatToolCallDelta>> =>
-              Boolean(call),
-          )
-      : undefined;
-    return {
-      ...(typeof choice.delta.content === "string"
-        ? { content: choice.delta.content }
-        : {}),
-      ...(toolCalls?.length ? { toolCalls } : {}),
-    };
-  } catch {
+): "done-marker" | "finish-reason" | undefined {
+  const delta = chatCompletionDeltaForRecord(record);
+  if (!delta) {
     return undefined;
   }
-}
-
-function chatToolCallDelta(
-  value: unknown,
-):
-  | { index: number; id?: string; name?: string; arguments?: string }
-  | undefined {
-  if (
-    !isRecord(value) ||
-    typeof value.index !== "number" ||
-    !Number.isInteger(value.index)
-  ) {
-    return undefined;
+  if (delta.content) {
+    onText(delta.content);
+    writeEvent(response, {
+      type: "response.output_text.delta",
+      delta: delta.content,
+    });
   }
-  const functionValue = isRecord(value.function) ? value.function : undefined;
-  return {
-    index: value.index,
-    ...(typeof value.id === "string" ? { id: value.id } : {}),
-    ...(typeof functionValue?.name === "string"
-      ? { name: functionValue.name }
-      : {}),
-    ...(typeof functionValue?.arguments === "string"
-      ? { arguments: functionValue.arguments }
-      : {}),
-  };
-}
-
-function messagesFor(value: unknown): Array<Record<string, unknown>> {
-  if (!isRecord(value) || !Array.isArray(value.input)) {
-    throw new Error("Responses input must be an array");
-  }
-  const messages: Array<Record<string, unknown>> = [];
-  if (typeof value.instructions === "string" && value.instructions.trim()) {
-    messages.push({ role: "system", content: value.instructions });
-  }
-  for (const item of value.input) {
-    const message = chatMessageFor(item);
-    if (message) {
-      messages.push(message);
-    }
-  }
-  if (!messages.length) {
-    throw new Error("Responses input must contain text or a tool result");
-  }
-  return messages;
-}
-
-function chatMessageFor(value: unknown): Record<string, unknown> | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-  if (value.type === "message" && typeof value.role === "string") {
-    const content = textForContent(value.content);
-    if (!content) {
-      return undefined;
-    }
-    return {
-      role: value.role === "developer" ? "system" : value.role,
-      content,
+  for (const call of delta.toolCalls ?? []) {
+    const current = toolCalls.get(call.index) ?? {
+      id: "",
+      name: "",
+      arguments: "",
     };
+    toolCalls.set(call.index, {
+      id: call.id || current.id,
+      name: call.name || current.name,
+      arguments: `${current.arguments}${call.arguments ?? ""}`,
+    });
   }
-  if (
-    value.type === "function_call" &&
-    typeof value.call_id === "string" &&
-    typeof value.name === "string"
-  ) {
-    return {
-      role: "assistant",
-      content: null,
-      tool_calls: [
-        {
-          id: value.call_id,
-          type: "function",
-          function: {
-            name: value.name,
-            arguments:
-              typeof value.arguments === "string" ? value.arguments : "{}",
-          },
-        },
-      ],
-    };
-  }
-  if (
-    value.type === "function_call_output" &&
-    typeof value.call_id === "string"
-  ) {
-    return {
-      role: "tool",
-      tool_call_id: value.call_id,
-      content: textForContent(value.output) ?? "",
-    };
-  }
-  return undefined;
-}
-
-function textForContent(value: unknown): string | undefined {
-  if (typeof value === "string") {
-    return value;
-  }
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-  const text = value
-    .filter(isRecord)
-    .map((part) => {
-      if (typeof part.text === "string") {
-        return part.text;
-      }
-      if (typeof part.content === "string") {
-        return part.content;
-      }
-      return "";
-    })
-    .join("\n");
-  return text || undefined;
-}
-
-function toolsFor(value: unknown): Array<Record<string, unknown>> {
-  if (!isRecord(value) || !Array.isArray(value.tools)) {
-    return [];
-  }
-  return value.tools.flatMap((tool) => {
-    if (
-      !isRecord(tool) ||
-      tool.type !== "function" ||
-      typeof tool.name !== "string"
-    ) {
-      return [];
-    }
-    return [
-      {
-        type: "function",
-        function: {
-          name: tool.name,
-          ...(typeof tool.description === "string"
-            ? { description: tool.description }
-            : {}),
-          ...(isRecord(tool.parameters) ? { parameters: tool.parameters } : {}),
-        },
-      },
-    ];
-  });
+  return delta.completion;
 }
 
 function assistantMessageEvent(
@@ -479,7 +382,25 @@ function sendJson(
 }
 
 function safeErrorMessage(message: string): string {
-  return message.replace(/Bearer\s+[^\s]+/giu, "provider credential");
+  return message
+    .replace(/Bearer\s+[^\s]+/giu, "provider credential")
+    .replace(
+      /\b(?:api[ _-]?key|token|authorization)\b\s*[:=]\s*\S+/giu,
+      "provider credential",
+    )
+    .replace(/([?&](?:api[ _-]?key|token)=)[^&\s]+/giu, "$1provider credential")
+    .slice(0, 500);
+}
+
+function reportDiagnostic(
+  onDiagnostic: ResponsesBridgeOptions["onDiagnostic"],
+  diagnostic: BridgeDiagnostic,
+): void {
+  try {
+    onDiagnostic?.(diagnostic);
+  } catch {
+    // Diagnostics must never interrupt a model response.
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
