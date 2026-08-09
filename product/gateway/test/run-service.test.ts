@@ -180,6 +180,54 @@ test("projects streaming events and resolves an approval without leaking app-ser
   );
 });
 
+test("routes a continued conversation to its latest active run", async () => {
+  const transport = new FakeTransport();
+  const runIds = ["run_01J0FIRST", "run_01J0SECOND"];
+  const service = new RunService(transport, {
+    createRunId: () => runIds.shift()!,
+    now: () => "2026-08-09T08:00:00.000Z",
+  });
+
+  const firstRun = await service.createRun({ request: "第一轮问题" });
+  transport.emitNotification("turn/completed", {
+    threadId: "thread_private",
+    turn: { status: "completed" },
+  });
+
+  const secondRun = await service.createRun({
+    conversationId: firstRun.conversationId,
+    request: "第二轮问题",
+  });
+  transport.emitNotification("item/agentMessage/delta", {
+    threadId: "thread_private",
+    delta: "第二轮回答",
+  });
+  transport.emitNotification("turn/completed", {
+    threadId: "thread_private",
+    turn: { status: "completed" },
+  });
+
+  assert.deepEqual(service.eventsFor(secondRun.runId), [
+    {
+      type: "run.started",
+      runId: "run_01J0SECOND",
+      occurredAt: "2026-08-09T08:00:00.000Z",
+    },
+    {
+      type: "assistant.delta",
+      runId: "run_01J0SECOND",
+      occurredAt: "2026-08-09T08:00:00.000Z",
+      delta: "第二轮回答",
+    },
+    {
+      type: "run.completed",
+      runId: "run_01J0SECOND",
+      occurredAt: "2026-08-09T08:00:00.000Z",
+      status: "completed",
+    },
+  ]);
+});
+
 test("drops unsafe assistant deltas without failing the active turn", async () => {
   const transport = new FakeTransport();
   const service = new RunService(transport, {

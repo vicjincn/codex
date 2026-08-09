@@ -318,7 +318,7 @@ export class RunService implements BrowserRunService {
     }
 
     const run = this.runForThread(params.threadId);
-    if (!run || run.terminal) {
+    if (!run) {
       return;
     }
 
@@ -419,12 +419,13 @@ export class RunService implements BrowserRunService {
       return undefined;
     }
 
+    let activeRun: ManagedRun | undefined;
     for (const run of this.runs.values()) {
-      if (run.codexThreadId === threadId) {
-        return run;
+      if (run.codexThreadId === threadId && !run.terminal) {
+        activeRun = run;
       }
     }
-    return undefined;
+    return activeRun;
   }
 }
 
