@@ -1,4 +1,11 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -84,6 +91,34 @@ test("creates a persisted Codex conversation and streams its first answer", asyn
 
   expect(screen.getByText("第一轮回答")).toBeTruthy();
   expect(mocks.listConversations).toHaveBeenCalled();
+});
+
+test("reconciles the completed Codex turn when no live delta reaches the page", async () => {
+  const user = userEvent.setup();
+  mocks.readConversation.mockResolvedValue({
+    ...nativeConversation,
+    messages: [
+      { role: "user", content: "第一轮问题" },
+      { role: "assistant", content: "已从 Codex 历史同步回答。" },
+    ],
+  });
+  render(<App />);
+
+  await user.type(screen.getByLabelText("发送消息"), "第一轮问题");
+  await user.click(screen.getByRole("button", { name: "发送" }));
+  act(() => {
+    mocks.emit?.({
+      type: "run.completed",
+      runId: "run_01J0WEB",
+      occurredAt: "2026-08-07T04:00:01.000Z",
+      status: "completed",
+    });
+  });
+
+  await waitFor(() => {
+    expect(screen.getByText("已从 Codex 历史同步回答。")).toBeTruthy();
+  });
+  expect(mocks.readConversation).toHaveBeenCalledWith(nativeConversation.id);
 });
 
 test("loads a Codex thread from the Gateway and resumes it without browser history", async () => {

@@ -200,8 +200,8 @@ export default function App() {
     }
 
     const response = liveAssistantRef.current.trim();
-    if (response && runConversationId.current) {
-      const conversationId = runConversationId.current;
+    const conversationId = runConversationId.current;
+    if (response && conversationId) {
       replaceConversation(conversationId, (conversation) => ({
         ...conversation,
         updatedAt: now(),
@@ -222,6 +222,9 @@ export default function App() {
     setStatus(event.status);
     setRunId(undefined);
     void refreshNativeConversations();
+    if (event.status === "completed" && conversationId) {
+      void reconcileCompletedConversation(conversationId);
+    }
     if (event.status === "failed") {
       setError("模型没有完成这次回答，请稍后重试。");
     }
@@ -442,6 +445,24 @@ export default function App() {
       setError(
         caught instanceof Error ? caught.message : "无法加载 Codex 对话历史。",
       );
+    }
+  }
+
+  async function reconcileCompletedConversation(
+    conversationId: string,
+  ): Promise<void> {
+    try {
+      const conversation = await readConversation(conversationId);
+      setSession((current) => ({
+        ...current,
+        conversations: current.conversations.map((entry) =>
+          entry.id === conversation.id
+            ? conversationForView(conversation, entry.contexts)
+            : entry,
+        ),
+      }));
+    } catch {
+      // Live deltas remain visible when a completed thread cannot be re-read.
     }
   }
 
