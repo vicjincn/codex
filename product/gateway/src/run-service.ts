@@ -39,7 +39,13 @@ type RunServiceOptions = {
   createApprovalId?: () => string;
   now?: () => string;
   skillCatalog?: SkillCatalog;
-  conversationModelProvider?: string;
+  conversationModel?: ConversationModel;
+};
+
+type ConversationModel = {
+  id: string;
+  displayName: string;
+  provider: string;
 };
 
 export type StartRunInput = {
@@ -97,7 +103,7 @@ export class RunService implements BrowserRunService {
   private readonly createApprovalId: () => string;
   private readonly now: () => string;
   private readonly skillCatalog: SkillCatalog | undefined;
-  private readonly conversationModelProvider: string | undefined;
+  private readonly conversationModel: ConversationModel | undefined;
   private readonly runs = new Map<string, ManagedRun>();
   private readonly threadByConversationId = new Map<string, string>();
   private initialization: Promise<void> | undefined;
@@ -111,7 +117,7 @@ export class RunService implements BrowserRunService {
       options.createApprovalId ?? (() => `approval_${randomUUID()}`);
     this.now = options.now ?? (() => new Date().toISOString());
     this.skillCatalog = options.skillCatalog;
-    this.conversationModelProvider = options.conversationModelProvider;
+    this.conversationModel = options.conversationModel;
 
     this.transport.onNotification((method, params) => {
       this.handleNotification(method, params);
@@ -175,8 +181,8 @@ export class RunService implements BrowserRunService {
     const response = await this.transport.request("thread/list", {
       limit: 100,
       archived: false,
-      ...(this.conversationModelProvider
-        ? { modelProviders: [this.conversationModelProvider] }
+      ...(this.conversationModel
+        ? { modelProviders: [this.conversationModel.provider] }
         : {}),
     });
     const threads =
@@ -270,14 +276,30 @@ export class RunService implements BrowserRunService {
       ephemeral: false,
       approvalPolicy: "on-request",
       approvalsReviewer: "user",
+      ...this.conversationModelOverrides(),
     });
     return threadIdFrom(threadStart);
   }
 
   private async resumeConversation(conversationId: string): Promise<string> {
     const codexThreadId = await this.codexThreadIdFor(conversationId);
-    await this.transport.request("thread/resume", { threadId: codexThreadId });
+    await this.transport.request("thread/resume", {
+      threadId: codexThreadId,
+      ...this.conversationModelOverrides(),
+    });
     return codexThreadId;
+  }
+
+  private conversationModelOverrides(): Record<string, string> {
+    if (!this.conversationModel) {
+      return {};
+    }
+    const { id, displayName, provider } = this.conversationModel;
+    return {
+      model: id,
+      modelProvider: provider,
+      developerInstructions: `This EWS-runtime thread is running model "${displayName}" (provider model ID "${id}") through provider "${provider}". The user's ~/.codex/config.toml contains defaults for another Codex App and does not describe this thread. When asked about the active model, report this thread metadata and do not infer it from ~/.codex/config.toml.`,
+    };
   }
 
   private async codexThreadIdFor(conversationId: string): Promise<string> {

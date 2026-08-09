@@ -31,12 +31,14 @@ function chatConfigurationFrom(environment: NodeJS.ProcessEnv):
       baseUrl: string;
       apiKey: string;
       model: string;
+      modelDisplayName: string;
       profile: ReturnType<typeof chatProviderProfileFor>;
     }
   | undefined {
   const baseUrl = environment.EWS_CHAT_COMPLETIONS_BASE_URL;
   const apiKey = environment.EWS_CHAT_COMPLETIONS_API_KEY;
   const model = environment.EWS_CHAT_COMPLETIONS_MODEL;
+  const modelDisplayName = environment.EWS_CHAT_COMPLETIONS_MODEL_NAME;
   const profileName = environment.EWS_CHAT_COMPLETIONS_PROFILE;
   if (!baseUrl && !apiKey && !model && !profileName) {
     return undefined;
@@ -50,6 +52,7 @@ function chatConfigurationFrom(environment: NodeJS.ProcessEnv):
     baseUrl,
     apiKey,
     model,
+    modelDisplayName: modelDisplayName || model,
     profile: chatProviderProfileFor(profileName),
   };
 }
@@ -75,6 +78,7 @@ async function startGateway(): Promise<void> {
       ? {
           baseUrl: bridgeBaseUrl,
           model: chatConfiguration.model,
+          modelDisplayName: chatConfiguration.modelDisplayName,
           token: bridgeToken,
         }
       : undefined,
@@ -99,6 +103,7 @@ function codexRunService(
     | {
         baseUrl: string;
         model: string;
+        modelDisplayName: string;
         token: string;
       }
     | undefined,
@@ -140,7 +145,15 @@ function codexRunService(
   return {
     service: new RunService(transport, {
       skillCatalog,
-      ...(bridge ? { conversationModelProvider: "ews_chat_bridge" } : {}),
+      ...(bridge
+        ? {
+            conversationModel: {
+              id: bridge.model,
+              displayName: bridge.modelDisplayName,
+              provider: "ews_chat_bridge",
+            },
+          }
+        : {}),
     }),
     closeTransport: () => transport.close(),
   };

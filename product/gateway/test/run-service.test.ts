@@ -118,6 +118,59 @@ test("uses persisted Codex threads for history, resume, rename, and archive", as
   });
 });
 
+test("pins the external model identity for new and resumed conversations", async () => {
+  const transport = new FakeTransport();
+  const runIds = ["run_01J0MODELSTART", "run_01J0MODELRESUME"];
+  const service = new RunService(transport, {
+    createRunId: () => runIds.shift()!,
+    conversationModel: {
+      id: "hy3",
+      displayName: "HY3-Ioa",
+      provider: "ews_chat_bridge",
+    },
+  });
+
+  const firstRun = await service.createRun({ request: "你是什么模型？" });
+  transport.emitNotification("turn/completed", {
+    threadId: "thread_private",
+    turn: { status: "completed" },
+  });
+  await service.createRun({
+    conversationId: firstRun.conversationId,
+    request: "再确认一次。",
+  });
+
+  const developerInstructions =
+    'This EWS-runtime thread is running model "HY3-Ioa" (provider model ID "hy3") through provider "ews_chat_bridge". The user\'s ~/.codex/config.toml contains defaults for another Codex App and does not describe this thread. When asked about the active model, report this thread metadata and do not infer it from ~/.codex/config.toml.';
+  assert.deepEqual(
+    transport.messages.filter(
+      ({ method }) => method === "thread/start" || method === "thread/resume",
+    ),
+    [
+      {
+        method: "thread/start",
+        params: {
+          ephemeral: false,
+          approvalPolicy: "on-request",
+          approvalsReviewer: "user",
+          model: "hy3",
+          modelProvider: "ews_chat_bridge",
+          developerInstructions,
+        },
+      },
+      {
+        method: "thread/resume",
+        params: {
+          threadId: "thread_private",
+          model: "hy3",
+          modelProvider: "ews_chat_bridge",
+          developerInstructions,
+        },
+      },
+    ],
+  );
+});
+
 test("projects streaming events and resolves an approval without leaking app-server data", async () => {
   const transport = new FakeTransport();
   const ids = ["run_01J0STREAM", "approval_01J0STREAM"];
