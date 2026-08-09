@@ -1,3 +1,129 @@
+# EWS-runtime identity and execution boundary
+
+This section is the single, authoritative identity and execution boundary for the whole
+repository. It applies to every directory unless a nested `AGENTS.md` adds a non-conflicting,
+more-local implementation rule. Do not duplicate this definition in nested `AGENTS.md` files.
+
+## 1. Product identity
+
+- The product in this repository is named **EWS-runtime**.
+- The checkout directory may still be named `EWS-Codex` for compatibility with saved Codex
+  projects, launch agents, and historical tasks. That directory name is not the product name.
+- EWS-runtime is based on this GitHub fork of `openai/codex`.
+- `product/` is the product overlay; `codex-rs/` is the upstream Codex runtime source.
+
+## 2. The only runtime
+
+- The only Agent runtime permitted for the product is the Codex binary built from this
+  repository's source.
+- Its default binary path is `<repository>/codex-rs/target/release/codex`.
+- The Gateway must launch that binary as `codex app-server --listen stdio://`.
+- `app-server` is a runtime subcommand and protocol entry point of the open-source Codex binary.
+  It is not a server provided by the Codex App.
+
+## 3. Runtimes that must not be mixed in
+
+The product must never automatically invoke or fall back to any of the following:
+
+- `/Applications/ChatGPT.app`, or a `codex` binary embedded in another desktop application;
+- services internal to the locally installed Codex App;
+- a globally installed `@openai/codex`;
+- a `codex` found on `PATH` whose origin is not explicitly verified;
+- a task currently open in the user's Codex App; or
+- a `codex` binary built by another repository or from another version.
+
+If this fork's binary is missing, has the wrong version, or cannot start, fail with an explicit
+error. Never silently fall back to another runtime.
+
+## 4. Terminology: Codex App vs. `codex app-server`
+
+All Agents must use these terms consistently:
+
+- **Codex App** means only the official desktop application installed on the user's computer.
+- **Codex runtime** means the Codex binary built from the current GitHub fork.
+- **`codex app-server`** means that binary's `app-server` subcommand.
+
+Do not use “Codex APP server”, which incorrectly implies a dependency on the desktop App.
+Preferred wording: “the Codex runtime built from the current fork, running in app-server mode.”
+
+## 5. Model identity
+
+- The Codex runtime is an Agent harness; it is not the actual large language model.
+- The actual model is determined by EWS-runtime Gateway configuration.
+- The current product configuration is:
+  - display name: `HY3-Ioa`;
+  - provider model ID: `hy3`; and
+  - provider: `ews_chat_bridge`.
+- `HY3-Ioa` is the display name. The provider API accepts `hy3` as the model ID.
+- Never claim that the model is OpenAI Codex, GPT, or Terra merely because the runtime is Codex.
+- Never determine the model of an EWS-runtime thread from the user's `~/.codex/config.toml`.
+  That file may belong to the local Codex App and is only a host default, not authoritative
+  configuration for an EWS-runtime thread.
+- Source a thread's model, provider, and runtime information only from Gateway launch
+  configuration, app-server thread metadata, or a safe diagnostic interface.
+- When the model changes, update product configuration. Do not scatter hard-coded model IDs
+  across multiple frontend components.
+
+## 6. Required execution path
+
+The only valid product path is:
+
+`Web UI → EWS Gateway → Codex runtime built from the current fork → codex app-server (stdio) → configured third-party model`
+
+- The browser is an interaction and display layer, not an Agent runtime.
+- The Gateway is the local product boundary, but it cannot replace the Codex harness.
+- A third-party model compatibility bridge is responsible only for protocol compatibility. It must
+  not bypass the Codex runtime by connecting the Web UI directly to the model.
+
+## 7. Startup and verification requirements
+
+For every task that starts, restarts, diagnoses, or reports on the runtime, verify all of the
+following:
+
+1. The executed file is this repository's release binary.
+2. The process arguments include `app-server --listen stdio://`.
+3. The current thread's `modelProvider` is the provider in product configuration.
+4. The upstream request actually uses the model ID in product configuration.
+5. Neither the Codex App nor a global `codex` has been silently invoked.
+
+When reporting this information, state each item separately:
+
+- runtime source;
+- runtime binary path;
+- runtime build version or commit;
+- app-server mode;
+- model display name;
+- provider model ID; and
+- provider.
+
+Do not report only that “Codex is being used”; that wording cannot distinguish the source runtime,
+desktop App, and model.
+
+## 8. Product boundary
+
+- Put product functionality in the `product/` overlay first. Do not change `codex-rs/` unless the
+  current Codex runtime genuinely lacks a general capability.
+- Do not bring a legacy frontend runtime into this repository.
+- EWS-runtime must not depend on the locally installed Codex App to run.
+- EWS-runtime is not a dispatcher, gateway, model provider, or execution dependency for
+  `doki-plane`. Doki must communicate only with the natively installed Codex App.
+- Never add Doki routes, pairing secrets, task dispatch, Plane APIs, or Doki-specific lifecycle
+  code to this repository.
+
+## 9. Mandatory preflight for Agents
+
+Before working on a task involving the Gateway, models, conversations, threads, service startup,
+or Codex integration, answer these questions:
+
+1. Is the current operation acting on EWS-runtime or on the local Codex App?
+2. What is the exact path of the `codex` binary being started?
+3. Where does the current model configuration come from?
+4. Does the change belong in the product overlay or the upstream runtime?
+5. Is there any path that could incorrectly fall back to a global Codex installation?
+
+Until these boundaries are confirmed, do not claim that the current runtime is this fork or that a
+thread is running a particular model.
+
 # Rust/codex-rs
 
 In the codex-rs folder where the rust code lives:
