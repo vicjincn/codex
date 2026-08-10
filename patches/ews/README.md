@@ -1,4 +1,4 @@
-# Expert Workbench Codex patches
+# EWS-runtime upstream Codex patches
 
 This directory is intentionally empty at the Gate 0 baseline. Product code
 must be added under `product/` and must not require a private Codex core fork.

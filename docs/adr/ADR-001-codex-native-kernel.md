@@ -1,13 +1,13 @@
-# ADR-001: Codex-native kernel
+# ADR-001: EWS-runtime on the Codex-native kernel
 
 - Status: Accepted for the foundation phase
 - Date: 2026-08-06
-- Decision owners: Expert Workbench engineering
+- Decision owners: EWS-runtime engineering
 - Upstream baseline: `openai/codex` commit `7a0e974e08c798d1e8d59d407aeb6e24db1313af` (`Harden network proxy MITM authorization (#37211)`, 2026-08-06T03:48:54Z)
 
 ## Context
 
-Expert Workbench needs a local, inspectable Agent runtime for browser-first
+EWS-runtime provides the EWS product with a local, inspectable Agent runtime for browser-first
 professional workflows. The runtime must own agent threads and turns, Skills
 discovery/loading, tool execution, approvals, sandboxing, workspaces, and
 streaming agent events. Product concerns must remain independently evolvable
@@ -23,6 +23,9 @@ Codex is the candidate kernel and the only Agent runtime in the initial
 production execution chain. Product-specific code is additive and lives only
 under `product/`; Codex source under `codex-rs/` remains unmodified unless a
 separate, evidenced upstream defect requires a narrowly scoped patch.
+
+EWS-runtime is independent of both the installed Codex App and `doki-plane`.
+It must never act as Doki's gateway or receive Doki task-dispatch integration.
 
 The first integration is browser-first. A local Product Gateway will own the
 `codex app-server` process over stdio and expose a product-safe HTTP/SSE API

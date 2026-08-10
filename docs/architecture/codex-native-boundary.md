@@ -1,10 +1,13 @@
-# Codex-native foundation boundary
+# EWS-runtime Codex-native foundation boundary
 
 ## Purpose
 
 This document defines the security and ownership boundary for the first
-browser-debuggable Expert Workbench vertical slice. It is normative for
+browser-debuggable EWS-runtime vertical slice. It is normative for
 product code added under `product/`.
+
+EWS-runtime is the EWS-owned Agent runtime built from open-source Codex. It is
+not the installed Codex App and is not connected to `doki-plane`.
 
 ## Fixed runtime baseline
 
