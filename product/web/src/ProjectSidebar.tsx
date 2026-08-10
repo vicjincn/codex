@@ -286,7 +286,6 @@ function ProjectMenu({
   props: Props;
   close: () => void;
 }) {
-  const canRemove = props.projects.length > 1;
   return (
     <div className="row-menu" role="menu">
       <button
@@ -304,12 +303,6 @@ function ProjectMenu({
         type="button"
         role="menuitem"
         className="destructive"
-        disabled={!canRemove}
-        title={
-          canRemove
-            ? undefined
-            : "至少保留一个项目；请先添加另一个本地项目。"
-        }
         onClick={() => {
           close();
           if (

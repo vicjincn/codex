@@ -926,6 +926,13 @@ export default function App() {
   }
 
   async function refreshCapabilities(projectId: string): Promise<void> {
+    if (!projectId) {
+      setCapabilities(undefined);
+      setCapabilitiesError(undefined);
+      setCapabilitiesLoading(false);
+      setSelectedSkill("");
+      return;
+    }
     setCapabilitiesLoading(true);
     setCapabilitiesError(undefined);
     try {
@@ -1079,6 +1086,16 @@ export default function App() {
         delete next[projectId];
         return next;
       });
+      if (!state.selectedProjectId) {
+        resetConversationView();
+        setSession(initialSession());
+        setCapabilities(undefined);
+        setCapabilitiesError(undefined);
+        setSelectedSkill("");
+        setWorkspaceOpen(false);
+        setOperationNotice("项目已从侧栏移除，本地文件未删除");
+        return;
+      }
       const summaries =
         conversationLists[state.selectedProjectId] ??
         (await listConversations(state.selectedProjectId));
@@ -1347,7 +1364,10 @@ export default function App() {
         <header className="stage-header">
           <div className="title-group">
             <span className="header-project">
-              {activeProject?.name ?? "正在加载项目"}
+              {activeProject?.name ??
+                (productState.projects.length === 0
+                  ? "尚未添加项目"
+                  : "正在加载项目")}
             </span>
             {editingTitle ? (
               <input
