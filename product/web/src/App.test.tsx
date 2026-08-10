@@ -928,6 +928,25 @@ test("adds, renames, collapses, and safely removes a local project", async () =>
   confirm.mockRestore();
 });
 
+test("prevents removing the only project from the sidebar", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+
+  await user.click(
+    await screen.findByRole("button", {
+      name: "项目 EWS-runtime 更多操作",
+    }),
+  );
+  const remove = screen.getByRole("menuitem", {
+    name: "从侧栏移除",
+  }) as HTMLButtonElement;
+
+  expect(remove.disabled).toBe(true);
+  expect(remove.title).toBe("至少保留一个项目；请先添加另一个本地项目。");
+  await user.click(remove);
+  expect(mocks.removeProject).not.toHaveBeenCalled();
+});
+
 test("pins and permanently deletes a Codex conversation from its sidebar menu", async () => {
   const user = userEvent.setup();
   mocks.listConversations.mockResolvedValue([nativeConversation]);
