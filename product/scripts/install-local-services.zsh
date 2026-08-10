@@ -1,6 +1,6 @@
 #!/bin/zsh
 
-# Installs two per-user launchd agents for the local Expert Workbench.
+# Installs two per-user launchd agents for the local EWS-runtime.
 # The agents only bind the browser and gateway to localhost. Secrets remain in
 # the repository's ignored .env.local file, read by the gateway at runtime.
 
@@ -9,13 +9,15 @@ set -euo pipefail
 script_path=${0:A}
 workspace_root=${script_path:h:h:h}
 launch_agents_dir="$HOME/Library/LaunchAgents"
-log_dir="$HOME/Library/Logs/EWS-Codex"
+# Keep the launchd labels stable so an in-place product rename does not create
+# duplicate services. Only the visible product identity and new log path change.
+log_dir="$HOME/Library/Logs/EWS-runtime"
 gateway_label="com.ews.codex-workbench.gateway"
 web_label="com.ews.codex-workbench.web"
 user_id=$(id -u)
 
 if [[ ! -f "$workspace_root/product/gateway/package.json" || ! -f "$workspace_root/product/web/package.json" ]]; then
-  print -u2 -- "This installer must remain in product/scripts inside the EWS-Codex workspace."
+  print -u2 -- "This installer must remain in product/scripts inside the EWS-runtime workspace."
   exit 1
 fi
 
@@ -39,6 +41,16 @@ fi
 
 mkdir -p "$launch_agents_dir" "$log_dir"
 
+"$pnpm_bin" --filter @ews/web build
+
+xml_escape() {
+  local value=$1
+  value=${value//&/&amp;}
+  value=${value//</&lt;}
+  value=${value//>/&gt;}
+  print -r -- "$value"
+}
+
 write_agent() {
   local label=$1
   local log_name=$2
@@ -48,10 +60,20 @@ write_agent() {
   local argument
   local attempt
   local bootstrap_error
+  local escaped_argument
+  local escaped_workspace
+  local escaped_pnpm_directory
+  local escaped_codex_binary
+  local escaped_log_path
 
   for argument in "$@"; do
-    program_arguments+="      <string>${argument}</string>"$'\n'
+    escaped_argument=$(xml_escape "$argument")
+    program_arguments+="      <string>${escaped_argument}</string>"$'\n'
   done
+  escaped_workspace=$(xml_escape "$workspace_root")
+  escaped_pnpm_directory=$(xml_escape "$pnpm_directory")
+  escaped_codex_binary=$(xml_escape "$source_codex_binary")
+  escaped_log_path=$(xml_escape "$log_dir/$log_name")
 
   cat > "$plist_path" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -64,13 +86,13 @@ write_agent() {
   <array>
 ${program_arguments}  </array>
   <key>WorkingDirectory</key>
-  <string>${workspace_root}</string>
+  <string>${escaped_workspace}</string>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>${pnpm_directory}:/usr/local/bin:/usr/bin:/bin</string>
+    <string>${escaped_pnpm_directory}:/usr/local/bin:/usr/bin:/bin</string>
     <key>EWS_CODEX_COMMAND</key>
-    <string>${source_codex_binary}</string>
+    <string>${escaped_codex_binary}</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -79,9 +101,9 @@ ${program_arguments}  </array>
   <key>ThrottleInterval</key>
   <integer>5</integer>
   <key>StandardOutPath</key>
-  <string>${log_dir}/${log_name}.log</string>
+  <string>${escaped_log_path}.log</string>
   <key>StandardErrorPath</key>
-  <string>${log_dir}/${log_name}.error.log</string>
+  <string>${escaped_log_path}.error.log</string>
 </dict>
 </plist>
 EOF
@@ -110,8 +132,24 @@ EOF
 write_agent "$gateway_label" "gateway" \
   "$pnpm_bin" --filter @ews/gateway start
 write_agent "$web_label" "web" \
-  "$pnpm_bin" --filter @ews/web dev -- --port 5173
+  "$pnpm_bin" --filter @ews/web exec vite preview --host 127.0.0.1 --port 5173 --strictPort
 
-print -- "The local workbench is now managed by launchd."
+ready=false
+for attempt in {1..30}; do
+  if curl --fail --silent --show-error http://127.0.0.1:5173/api/runtime >/dev/null 2>&1; then
+    ready=true
+    break
+  fi
+  sleep 1
+done
+
+if [[ "$ready" != true ]]; then
+  print -u2 -- "EWS-runtime services were registered but did not become healthy."
+  print -u2 -- "Inspect logs in: $log_dir"
+  exit 1
+fi
+
+print -- "EWS-runtime is now managed by launchd."
 print -- "Web UI: http://127.0.0.1:5173"
 print -- "Gateway log: $log_dir/gateway.log"
+print -- "Health check: passed"

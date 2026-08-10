@@ -19,10 +19,11 @@ type PendingRequest = {
 };
 
 export type CodexProcessOptions = {
-  command?: string;
-  args?: readonly string[];
+  command: string;
+  args: readonly string[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  onUnexpectedExit?: (error: Error) => void;
 };
 
 /** A JSONL JSON-RPC client for a locally spawned `codex app-server` process. */
@@ -35,13 +36,19 @@ export class CodexProcess implements CodexTransport {
   private requestListener:
     | ((id: string | number, method: string, params: unknown) => void)
     | undefined;
+  private closing = false;
+  private exited = false;
 
-  private constructor(private readonly child: ChildProcessWithoutNullStreams) {
+  private constructor(
+    private readonly child: ChildProcessWithoutNullStreams,
+    private readonly onUnexpectedExit?: (error: Error) => void,
+  ) {
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     lines.on("line", (line) => this.handleLine(line));
-    child.on("error", (error) => this.rejectPending(error));
+    child.stderr.resume();
+    child.on("error", (error) => this.handleExit(error));
     child.on("exit", (code, signal) => {
-      this.rejectPending(
+      this.handleExit(
         new Error(
           `codex app-server exited before completing a request (${code ?? signal ?? "unknown"})`,
         ),
@@ -49,17 +56,13 @@ export class CodexProcess implements CodexTransport {
     });
   }
 
-  static start(options: CodexProcessOptions = {}): CodexProcess {
-    const child = spawn(
-      options.command ?? "codex",
-      options.args ?? ["app-server", "--stdio"],
-      {
-        cwd: options.cwd,
-        env: options.env,
-        stdio: ["pipe", "pipe", "pipe"],
-      },
-    );
-    return new CodexProcess(child);
+  static start(options: CodexProcessOptions): CodexProcess {
+    const child = spawn(options.command, options.args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    return new CodexProcess(child, options.onUnexpectedExit);
   }
 
   request(method: string, params: unknown): Promise<unknown> {
@@ -89,10 +92,14 @@ export class CodexProcess implements CodexTransport {
   }
 
   close(): void {
+    this.closing = true;
     this.child.kill();
   }
 
   private send(message: Record<string, unknown>): void {
+    if (this.exited || this.child.stdin.destroyed) {
+      throw new Error("codex app-server is not running");
+    }
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
@@ -137,6 +144,13 @@ export class CodexProcess implements CodexTransport {
       pending.reject(error);
     }
     this.pending.clear();
+  }
+
+  private handleExit(error: Error): void {
+    if (this.exited) return;
+    this.exited = true;
+    this.rejectPending(error);
+    if (!this.closing) this.onUnexpectedExit?.(error);
   }
 }
 

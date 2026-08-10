@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { mkdir } from "node:fs/promises";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { CodexProcess } from "./codex-process.js";
 import { chatProviderProfileFor } from "./chat-provider-profile.js";
-import { createDokiSecretVerifier } from "./doki-auth.js";
 import { createHttpServer } from "./http-server.js";
+import { ProductStateStore } from "./product-state-store.js";
 import { createResponsesBridge } from "./responses-bridge.js";
+import { verifyForkRuntime } from "./runtime-binary.js";
+import { isolatedRuntimeEnvironment } from "./runtime-environment.js";
 import { RunService, type BrowserRunService } from "./run-service.js";
 import { CodexSkillCatalog } from "./skill-catalog.js";
 
@@ -24,7 +28,14 @@ if (!Number.isInteger(port) || port < 0 || port > 65_535) {
   throw new Error("EWS_GATEWAY_PORT must be a valid TCP port");
 }
 
-void startGateway();
+void startGateway().catch((error: unknown) => {
+  const message =
+    error instanceof Error ? error.message : "unknown startup error";
+  console.error(
+    `EWS-runtime Gateway failed to start: ${redactLogMessage(message)}`,
+  );
+  process.exitCode = 1;
+});
 
 function chatConfigurationFrom(environment: NodeJS.ProcessEnv):
   | {
@@ -59,6 +70,11 @@ function chatConfigurationFrom(environment: NodeJS.ProcessEnv):
 
 async function startGateway(): Promise<void> {
   const chatConfiguration = chatConfigurationFrom(process.env);
+  const stateDirectory = resolve(
+    process.env.EWS_RUNTIME_STATE_DIR ?? resolve(homedir(), ".ews-runtime"),
+  );
+  const runtimeHome = resolve(stateDirectory, "codex-home");
+  await mkdir(runtimeHome, { recursive: true, mode: 0o700 });
   const bridgeToken = chatConfiguration ? randomUUID() : undefined;
   const bridge = chatConfiguration
     ? createResponsesBridge({
@@ -72,8 +88,39 @@ async function startGateway(): Promise<void> {
       })
     : undefined;
   const bridgeBaseUrl = bridge ? await listen(bridge) : undefined;
+  const appServerArgs =
+    chatConfiguration && bridgeBaseUrl
+      ? codexBridgeArgs({
+          baseUrl: bridgeBaseUrl,
+          model: chatConfiguration.model,
+        })
+      : ["app-server", "--listen", "stdio://"];
+  const runtimeDiagnostic = await verifyForkRuntime({
+    workspace,
+    environment: process.env,
+    appServerArgs,
+    ...(chatConfiguration
+      ? {
+          model: {
+            id: chatConfiguration.model,
+            displayName: chatConfiguration.modelDisplayName,
+            provider: "ews_chat_bridge",
+          },
+        }
+      : {}),
+  });
+  console.info(`EWS-runtime diagnostic: ${JSON.stringify(runtimeDiagnostic)}`);
+  console.info(`EWS-runtime isolated Codex home: ${runtimeHome}`);
+  const projectStore = await ProductStateStore.open({
+    stateFile: resolve(stateDirectory, "product-state.json"),
+    defaultProject: { cwd: workspace, name: "EWS-runtime" },
+  });
   const { service, closeTransport } = codexRunService(
     workspace,
+    runtimeDiagnostic.binaryPath,
+    appServerArgs,
+    projectStore,
+    runtimeHome,
     chatConfiguration && bridgeBaseUrl && bridgeToken
       ? {
           baseUrl: bridgeBaseUrl,
@@ -83,9 +130,7 @@ async function startGateway(): Promise<void> {
         }
       : undefined,
   );
-  const server = createHttpServer(service, {
-    verifyDokiSecret: createDokiSecretVerifier(),
-  });
+  const server = createHttpServer(service, { projectStore, runtimeDiagnostic });
   server.listen(port, "127.0.0.1");
 
   const close = (): void => {
@@ -99,6 +144,10 @@ async function startGateway(): Promise<void> {
 
 function codexRunService(
   workspace: string,
+  codexCommand: string,
+  appServerArgs: string[],
+  projectStore: ProductStateStore,
+  runtimeHome: string,
   bridge:
     | {
         baseUrl: string;
@@ -111,28 +160,26 @@ function codexRunService(
   service: BrowserRunService;
   closeTransport: () => void;
 } {
-  const directAppServer = process.env.EWS_CODEX_APP_SERVER_COMMAND;
-  const codexCommand = codexCommandFrom(process.env);
-  if (bridge && directAppServer) {
-    throw new Error(
-      "EWS_CODEX_APP_SERVER_COMMAND cannot be used with EWS_CHAT_COMPLETIONS_*; configure a Codex CLI command instead",
-    );
-  }
   const transport = CodexProcess.start(
-    directAppServer
+    bridge
       ? {
-          command: directAppServer,
-          args: ["--listen", "stdio://"],
+          command: codexCommand,
           cwd: workspace,
+          args: appServerArgs,
+          env: isolatedRuntimeEnvironment(
+            process.env,
+            runtimeHome,
+            bridge.token,
+          ),
+          onUnexpectedExit: stopGatewayAfterRuntimeFailure,
         }
-      : bridge
-        ? {
-            command: codexCommand,
-            cwd: workspace,
-            args: codexBridgeArgs(bridge),
-            env: { ...process.env, EWS_CODEX_BRIDGE_TOKEN: bridge.token },
-          }
-        : { command: codexCommand, cwd: workspace },
+      : {
+          command: codexCommand,
+          cwd: workspace,
+          args: appServerArgs,
+          env: isolatedRuntimeEnvironment(process.env, runtimeHome),
+          onUnexpectedExit: stopGatewayAfterRuntimeFailure,
+        },
   );
   const fixtureRoot = resolve(workspace, "product", "skills");
   const skillCatalog = new CodexSkillCatalog(transport, {
@@ -145,6 +192,7 @@ function codexRunService(
   return {
     service: new RunService(transport, {
       skillCatalog,
+      projectResolver: projectStore,
       ...(bridge
         ? {
             conversationModel: {
@@ -159,18 +207,26 @@ function codexRunService(
   };
 }
 
-function codexCommandFrom(environment: NodeJS.ProcessEnv): string | undefined {
-  const command = environment.EWS_CODEX_COMMAND;
-  if (!command) {
-    return undefined;
-  }
-  if (!isAbsolute(command)) {
-    throw new Error("EWS_CODEX_COMMAND must be an absolute path");
-  }
-  if (!existsSync(command)) {
-    throw new Error("EWS_CODEX_COMMAND must point to an existing Codex binary");
-  }
-  return command;
+function stopGatewayAfterRuntimeFailure(error: Error): void {
+  console.error(
+    `Current-fork Codex runtime stopped unexpectedly: ${redactLogMessage(error.message)}`,
+  );
+  process.exitCode = 1;
+  setImmediate(() => process.exit(1));
+}
+
+function redactLogMessage(value: string): string {
+  return value
+    .replace(/Bearer\s+\S+/giu, "Bearer [REDACTED]")
+    .replace(
+      /((?:api[_-]?key|token|secret|password)\s*[:=]\s*)\S+/giu,
+      "$1[REDACTED]",
+    )
+    .replace(
+      /\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,})\b/giu,
+      "[REDACTED]",
+    )
+    .slice(0, 500);
 }
 
 function codexBridgeArgs(bridge: { baseUrl: string; model: string }): string[] {
