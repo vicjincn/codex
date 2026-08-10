@@ -1,0 +1,18 @@
+{
+  "name": "@ews/desktop",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/src/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.runtime.json",
+    "typecheck": "tsc --noEmit -p tsconfig.runtime.json",
+    "test": "pnpm run build && tsc -p tsconfig.json && node --test dist/test/*.test.js",
+    "start": "pnpm --filter @ews/gateway build && pnpm --filter @ews/web build && pnpm run build && electron ."
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "electron": "42.3.0",
+    "typescript": "5.9.2"
+  }
+}

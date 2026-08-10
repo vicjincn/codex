@@ -68,6 +68,7 @@ apply_patch/
 
 # coverage
 coverage/
+product/web/test-results/
 
 # personal files
 personal/
