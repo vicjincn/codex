@@ -6,7 +6,7 @@ import {
 export function streamRunEvents(
   runId: string,
   onEvent: (event: BrowserVisibleRunEvent) => void,
-  onError: (message: string) => void,
+  onError: (message: string, fatal: boolean) => void,
 ): () => void {
   const source = new EventSource(
     `/api/runs/${encodeURIComponent(runId)}/events`,
@@ -24,13 +24,13 @@ export function streamRunEvents(
       }
     } catch {
       source.close();
-      onError("本地 Gateway 返回了不安全或无效的事件。");
+      onError("本地 Gateway 返回了不安全或无效的事件。", true);
     }
   });
 
   source.addEventListener("error", () => {
     if (!terminal) {
-      onError("运行事件流在到达最终状态前已关闭。");
+      onError("运行事件流暂时中断，正在自动重新连接。", false);
     }
   });
 
