@@ -321,6 +321,24 @@ test("manages persistent local projects without deleting their folders", async (
       204,
     );
     assert.equal((await stat(research)).isDirectory(), true);
+
+    assert.equal(
+      (
+        await fetch(`${origin}/api/projects/project_repository`, {
+          method: "DELETE",
+        })
+      ).status,
+      204,
+    );
+    assert.equal((await stat(repository)).isDirectory(), true);
+    assert.deepEqual(await (await fetch(`${origin}/api/projects`)).json(), {
+      state: {
+        projects: [],
+        selectedProjectId: "",
+        selectedConversationIds: {},
+        conversations: {},
+      },
+    });
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),

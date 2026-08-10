@@ -115,16 +115,13 @@ export class ProductStateStore {
     if (index < 0) {
       throw new Error("Unknown project");
     }
-    if (this.state.projects.length === 1) {
-      throw new Error("At least one project must remain");
-    }
     this.state.projects.splice(index, 1);
     delete this.state.selectedConversationIds[projectId];
     if (this.state.selectedProjectId === projectId) {
       this.state.selectedProjectId =
         this.state.projects[
           Math.min(index, this.state.projects.length - 1)
-        ]!.id;
+        ]?.id ?? "";
     }
     await this.persist();
   }

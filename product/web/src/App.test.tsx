@@ -928,8 +928,21 @@ test("adds, renames, collapses, and safely removes a local project", async () =>
   confirm.mockRestore();
 });
 
-test("prevents removing the only project from the sidebar", async () => {
+test("removes the final project and enters an empty project state", async () => {
   const user = userEvent.setup();
+  mocks.loadProductState
+    .mockResolvedValueOnce({
+      projects: [project],
+      selectedProjectId: project.id,
+      selectedConversationIds: {},
+      conversations: {},
+    })
+    .mockResolvedValueOnce({
+      projects: [],
+      selectedProjectId: "",
+      selectedConversationIds: {},
+      conversations: {},
+    });
   render(<App />);
 
   await user.click(
@@ -941,10 +954,14 @@ test("prevents removing the only project from the sidebar", async () => {
     name: "从侧栏移除",
   }) as HTMLButtonElement;
 
-  expect(remove.disabled).toBe(true);
-  expect(remove.title).toBe("至少保留一个项目；请先添加另一个本地项目。");
+  expect(remove.disabled).toBe(false);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   await user.click(remove);
-  expect(mocks.removeProject).not.toHaveBeenCalled();
+  expect(mocks.removeProject).toHaveBeenCalledWith(project.id);
+  expect(await screen.findByText("尚未添加项目")).toBeTruthy();
+  expect(mocks.listConversations).not.toHaveBeenCalledWith("");
+  expect(mocks.getProjectCapabilities).not.toHaveBeenCalledWith("");
+  confirm.mockRestore();
 });
 
 test("pins and permanently deletes a Codex conversation from its sidebar menu", async () => {
